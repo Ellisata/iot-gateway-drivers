@@ -32,9 +32,10 @@ remain AGPL-3.0.
 | `opcua/` | OPC.UA |
 | `abb/` | ABB.RWS |
 | `dlt645/` | DLT645.Serial / DLT645.TCP |
+| `iec104/` | IEC104 (IEC 60870-5-104 master) |
 
 > **Control writes**: Modbus, S7, Mitsubishi MC, FINS, Omron CIP, Rockwell CIP,
-> FANUC CIP and OPC UA implement `driver.Writer` and declare `Writable: true`. The
+> FANUC CIP, OPC UA and IEC104 implement `driver.Writer` and declare `Writable: true`. The
 > gateway must also enable `control.enabled`, and the point must have `W` in
 > `rw_permission`. Writable areas:
 >
@@ -51,14 +52,27 @@ remain AGPL-3.0.
 >   as the OPC UA type matching the point's internal data type (bool / integer /
 >   float / string / byteString (hex) / datetime); read-only nodes or insufficient
 >   user access return `WriteCodeNotWritable`. Method calls and array writes are
->   not supported yet.
+>   not supported yet;
+> - IEC104: single commands (C_SC_NA_1), double commands (C_DC_NA_1) and
+>   normalized / scaled / short-float setpoints (C_SE_NA/NB/NC_1). The point data
+>   type selects the command type: bool→single, int/float→scaled/short-float
+>   setpoint; the extended types DoubleCommand / SetpointNormalized /
+>   SetpointScaled / SetpointFloat distinguish them per point. Set
+>   `commandMode=select` for stations that require select-before-operate (S/E=1
+>   first, then S/E=0 after a positive acknowledgement).
 >
 > FANUC CIP supports block reads of numeric registers (`Get_Attribute_All`):
 > 100 registers per request by default, max 124; set 1 to disable. The first
 > block read is cross-checked with single reads; on rejection or shifted data
 > the driver falls back to single reads and pauses block reads for 5 minutes.
 >
-> ABB RWS and DL/T 645 remain read-only.
+> ABB RWS and DL/T 645 remain read-only. An IEC104 point address is the
+> information object address (IOA) in decimal or `0x` hex. On the read path the
+> point data type only selects the output shape (bool / integer / float), while
+> the actual decoding follows the ASDU type sent by the station. The link is
+> maintained by general interrogation plus spontaneous or cyclic data, so `Read`
+> returns the most recent value. Control writes use the point type to pick the
+> command; IOA=0 is reserved for station interrogation and is not writable.
 
 Tests use the fake PLC servers from the SDK's
 [`testkit`](https://github.com/Ellisata/iot-gateway-sdk/tree/main/testkit)

@@ -26,9 +26,10 @@
 | `opcua/` | OPC.UA |
 | `abb/` | ABB.RWS |
 | `dlt645/` | DLT645.Serial / DLT645.TCP |
+| `iec104/` | IEC104（IEC 60870-5-104 主站） |
 
-> **控制下发**：Modbus、S7、三菱 MC、FINS、Omron CIP、Rockwell CIP、FANUC CIP
-> 与 OPC UA 均已实现 `driver.Writer` 并声明 `Writable: true`。网关侧还需打开
+> **控制下发**：Modbus、S7、三菱 MC、FINS、Omron CIP、Rockwell CIP、FANUC CIP、
+> OPC UA 与 IEC104 均已实现 `driver.Writer` 并声明 `Writable: true`。网关侧还需打开
 > `control.enabled`，且点位 `rw_permission` 含 `W` 才会真正下发。可写范围：
 >
 > - Modbus：线圈（0x）与保持寄存器（4x）；
@@ -42,13 +43,21 @@
 > - OPC UA：Variable 的 Value 属性（Write 服务）。值按点位内部类型编码为
 >   对应的 OPC UA 类型（bool / 整型 / 浮点 / string / byteString(hex) /
 >   datetime）；节点只读或当前用户无权限时返回 `WriteCodeNotWritable`。
->   Method 调用与数组写入暂不支持。
+>   Method 调用与数组写入暂不支持；
+> - IEC104：单点命令（C_SC_NA_1）、双点命令（C_DC_NA_1）与归一化/标度化/
+>   短浮点设定值（C_SE_NA/NB/NC_1）。点位数据类型决定命令类型：bool→单点、
+>   int/float→标度化/短浮点设定值，扩展类型 DoubleCommand / SetpointNormalized /
+>   SetpointScaled / SetpointFloat 用于逐点区分；站端要求先选择的设备把
+>   `commandMode` 设为 `select`（先发 S/E=1，肯定确认后再发 S/E=0）。
 >
 > FANUC CIP 的数值寄存器支持块读（`Get_Attribute_All`）：默认 100 个/请求、
 > 上限 124；设为 1 关闭。首次块读会用单点读交叉校验，设备拒绝或数据错位时
 > 自动退回单读并暂停块读 5 分钟。
 >
-> ABB RWS、DL/T 645 目前只读。
+> ABB RWS 与 DL/T 645 目前只读。IEC104 的点位地址填信息对象地址 IOA（十进制或
+> `0x` 十六进制）。读路径的数据类型只决定输出形态（布尔/整数/浮点等），实际解码
+> 由站端下发的 ASDU 类型决定；链路由总召唤与自发/周期上送维持，`Read` 返回最近
+> 值。控制方向按点位类型下发；IOA=0 保留给站级总召唤，不可写。
 
 测试使用 SDK [`testkit`](https://github.com/Ellisata/iot-gateway-sdk/tree/main/testkit) 模块中的假 PLC 服务器；它们不在本仓库内。
 

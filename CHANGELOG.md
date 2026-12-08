@@ -6,6 +6,71 @@ All notable changes to the official iot-gateway drivers are documented here.
 Chinese entries come first under each release, followed by English entries.
 This repository is versioned independently from the gateway and the SDK.
 
+## [0.6.2] - 2026-12-08
+
+### 新增
+
+- **IEC 60870-5-104 主站驱动（只读采集）**：新增 `IEC104` 协议插件
+  （`iot-driver-iec104`，类型 scope `iec104`）。作为主站连接站端 2404 端口，
+  完成 `STARTDT` 握手后发起总召唤（`C_IC_NA_1`，QOI=20），持续接收总召唤应答
+  与自发/周期上送，按信息对象地址 IOA 维护快照供网关轮询。支持单点、双点、
+  步位置、32 位位串、归一化、标度化、短浮点与累计量（BCR）及其 CP24/CP56
+  时标变体；质量位按 IV→坏、NT/SB→不确定透传，双点中间态按不确定处理。
+  点位地址填 IOA（十进制或 `0x` 十六进制），数据类型只决定输出形态（Kind）。
+  站端只允许一个主站连接时，「测试连接」复用活连接发 `TESTFR`，不另开 TCP。
+  声明设备扫描：逐主机完成 `STARTDT` 数据传送握手才判定为站端，并从站端主动
+  上送的帧里被动识别公共地址 CA 与 CA 字节数，识别不到如实标注（按默认 CA=1
+  建联、需现场核对）。声明点位扫描：对已建设备做一次总召唤，把应答里出现的
+  信息对象（IOA）连同采样值和站端自报的类型列为候选清单；扫描复用采集连接，
+  不另开连接、不下发命令。控制下发见下一条。
+
+- **IEC104 控制下发**：`IEC104` 协议声明 `Writable: true` 并实现
+  `driver.Writer`。支持单点命令（`C_SC_NA_1`）、双点命令（`C_DC_NA_1`）与
+  归一化/标度化/短浮点设定值（`C_SE_NA/NB/NC_1`），逐点返回结果码；命令确认
+  按 IOA + 类型 + S/E 位路由，确认超时与站端否定作为逐点失败上报，不升级为
+  链路错误。新增扩展数据类型 `DoubleCommand` / `SetpointNormalized` /
+  `SetpointScaled` / `SetpointFloat` 用于逐点选择命令类型，现有
+  bool/int/float 保持默认映射。新增设备级配置 `commandMode`（`direct` 默认 /
+  `select` 选择-执行）。IOA=0 保留给总召唤，控制方向拒绝写入。
+
+### Added
+
+- **IEC 60870-5-104 master driver (read-only collection)**: adds an `IEC104`
+  protocol plugin (`iot-driver-iec104`, type scope `iec104`). It connects to the
+  station's port 2404, performs the `STARTDT` handshake, sends a general
+  interrogation (`C_IC_NA_1`, QOI=20), keeps receiving interrogation responses
+  and spontaneous or cyclic data, and maintains a per-IOA snapshot for gateway
+  polling. Supports single point, double point, step position, 32-bit bitstring,
+  normalized, scaled, short floating point and integrated totals (BCR), plus
+  their CP24/CP56 time-tagged variants. Quality flags map IV to bad and NT/SB to
+  uncertain, and an indeterminate double point is uncertain. A point address is
+  the IOA in decimal or `0x` hex, and the point data type only selects the output
+  shape (Kind). When a station allows a single master, the connection test reuses
+  the live session and sends `TESTFR` instead of opening a second TCP connection.
+  Device discovery is declared: only hosts that complete the `STARTDT`
+  data-transfer handshake are reported as stations, and the common address (CA)
+  and CA size are identified passively from frames the station sends on its own;
+  when they cannot be identified the result says so and the created device
+  connects with the default CA of 1 and needs to be checked on site. Point
+  discovery is declared as well: a general interrogation against an existing
+  device lists the information objects (IOAs) that appear in the response, with
+  their sampled values and the types reported by the station, as a candidate
+  list. Scans reuse the collection connection, open no second connection and
+  send no commands. Control writes are covered by the next entry.
+
+- **IEC104 control writes**: the `IEC104` protocol now declares
+  `Writable: true` and implements `driver.Writer` for single commands
+  (`C_SC_NA_1`), double commands (`C_DC_NA_1`) and normalized / scaled /
+  short-float setpoints (`C_SE_NA/NB/NC_1`), with per-point result codes.
+  Command acknowledgements are routed by IOA, type and S/E bit; acknowledgement
+  timeouts and negative confirmations are reported as per-point failures rather
+  than link errors. New extended data types `DoubleCommand` /
+  `SetpointNormalized` / `SetpointScaled` / `SetpointFloat` select the command
+  type per point, while bool/int/float keep their default mappings. A new
+  device-level `commandMode` (`direct` by default, `select` for
+  select-before-operate) controls the S/E flow. IOA 0 is reserved for station
+  interrogation and is rejected on the control path.
+
 ## [0.6.1] - 2026-11-25
 
 ### 新增
