@@ -6,6 +6,141 @@ All notable changes to the official iot-gateway drivers are documented here.
 Chinese entries come first under each release, followed by English entries.
 This repository is versioned independently from the gateway and the SDK.
 
+## [Unreleased]
+
+### 新增
+
+- **ROS 2 源端时间戳**：`ROS2.Bridge` 的每个 topic 新增可选 `stampField`
+  （默认 `header.stamp`，textarea 行写法为第 6 段）。订阅收包时解析消息头里的
+  `{sec, nanosec}`（兼容 ROS 1 的 `secs/nsecs`），换算成 Unix 毫秒随
+  `driver.ReadResult.TimestampMS` 上报；没有时间字段或时间未设置时回落到报文
+  到达插件的时刻。网关采集器据此写 `CollectedRecord.CollectedAt`，时序库按
+  消息自带时间而不是采样时刻入库。非标准消息可用
+  `transforms[0].header.stamp` 这类字段路径，设为 `none` 可关闭。
+- **ROS 2 单 topic 报文上限**：每个 topic 新增可选 `maxBytes`（textarea 行写法
+  为第 7 段）。超过上限的 publish 帧在解码前整帧丢弃并限流告警，避免点云/图像
+  这类超大消息反复申请大块内存、拖住唯一的收包协程而波及同一连接上的其它
+  topic。未配置或为 0 表示不限（仍受 64MB WebSocket 读上限约束）。
+- **ROS 2 事件推送**：`ROS2.Bridge` 声明 `Streaming: true` 并实现
+  `driver.Streamer`。收包协程把报文同时扇给 Read 快照与事件流：首次推送全量
+  快照，之后按 topic 推送增量；topic 超过新鲜度窗口时改报 `QualityBadStale`
+  （持续静默期间按窗口重复上报，供点位质量报警去抖），恢复后立即回到 Good。
+  事件队列有界，满时丢弃并计数，绝不阻塞 rosbridge 收包协程。网关在流健康时
+  跳过周期轮询，流断开后自动回落到 Read。
+- **ROS 2 topic 级新鲜度窗口**：topic 行新增第 8 段 `staleMs`（对象写法
+  `{"staleMs":...}`），可为单个 topic 覆盖设备级窗口：0 表示该 topic 不判
+  过期（低频与 latched/一次性 topic 应这样配），留空继承设备级默认。数据
+  过期不再借用 `QualityBadComms`（那是"设备在带内拒绝"的语义），改报 SDK
+  新增的 `QualityBadStale`（子码 4，可恢复、下一条报文即回到 Good）。
+- 适配 SDK 线协议 `APIVersion` 6（SDK **v0.7.1**，源端时间戳与事件推送已合并
+  进该版本）：read 应答载荷新增 `TimestampMS`，事件推送通过 `driver.Streamer`
+  实现且不改变 `APIVersion`；本仓库插件需随新 SDK 整体重编。
+- **ROS 2 设备扫描**：`ROS2.Bridge` 声明 `Discovery`（逐主机单播 +
+  默认 9090/TCP）。判据是建 WebSocket 后 `/rosapi/topics` 有应答，与「测试连接」
+  一致，9090 上的其它 WebSocket 服务不会被误判。扫描结果的订阅配置由
+  `rosapi/topics` 预填全部 topic 与类型，一键建设的设备保存后即可采集。只能
+  发现启用了 rosbridge 的机器人，纯 DDS 节点不在覆盖范围。
+- **ROS 2 点位扫描**：`ROS2.Bridge` 声明 `PointDiscovery`。对每个 topic 临时
+  订阅并**采样一条报文**，把 JSON 字段展开成 `topic#field.path` 点位（含嵌套
+  对象与数组，数组按实际长度并受最大下标限制）；类型按值的形态建议
+  boolean/string/Double。默认只扫描设备已订阅的 topic（这些点位扫出来就能采），
+  也可选「全部 topic」经 `rosapi/topics` 列出。不依赖
+  `/rosapi/message_details` —— 该服务在多个 ROS 2 版本上会崩溃并拖垮同一
+  rosapi 节点的其它调用；采样走的是采集链路本身。
+
+### 修复
+
+- **ROS 2 事件流高频丢帧**：收包协程不再为每条报文直接投递事件，而是把 topic
+  标成 dirty，由流内固定节奏（`streamFlushInterval`，默认 20ms）合并渲染并发送。
+  逐点渲染也因此从唯一读协程下沉到该节奏，宽 topic（几十个关节、上千点数组）
+  不再阻塞收包。高频 topic 不会灌满 256 深的事件队列，最新值也不会因队列满被
+  丢弃，事件速率与报文速率彻底解耦；该节奏同时是采样分辨率上限，需要时可调小。
+- **ROS 2 控制看门狗竞态**：定时器带代次（`armGen`），迟到的旧回调（期间发生了
+  新写入或已关闭）不再覆盖新定时器，也不会在写入后误发安全帧。
+- **ROS 2 流关闭顺序**：关闭 channel 前先摘除会话流登记，消费者看到关闭后立即
+  重建流时不再可能撞上 "stream already open"。
+- **ROS 2 Read 性能**：缓存地址解析结果，并按 topic 复用一次快照查询，点位多时
+  减少重复解析与锁开销。
+
+### Added
+
+- **ROS 2 source timestamps**: every `ROS2.Bridge` topic accepts an optional
+  `stampField` (default `header.stamp`, sixth field in the textarea line form).
+  Message callbacks parse the header's `{sec, nanosec}` (also ROS 1
+  `secs/nsecs`), convert it to Unix milliseconds and report it through
+  `driver.ReadResult.TimestampMS`; when the field is missing or the time is
+  unset, the plugin falls back to the message arrival time. The gateway
+  collector maps it into `CollectedRecord.CollectedAt`, so time-series stores
+  use the message's own time instead of the polling time. Non-standard messages
+  can use a path such as `transforms[0].header.stamp`; set it to `none` to
+  disable.
+- **ROS 2 per-topic message size cap**: every topic accepts an optional
+  `maxBytes` (seventh field in the textarea line form). A publish frame that
+  exceeds the cap is dropped before decoding, with a rate-limited warning, so
+  point clouds or images cannot repeatedly allocate large buffers and stall the
+  single receive loop, which would otherwise delay other topics on the same
+  connection. Unset or 0 means unlimited (still bounded by the 64MB WebSocket
+  read limit).
+- **ROS 2 event push**: `ROS2.Bridge` declares `Streaming: true` and implements
+  `driver.Streamer`. The receive loop fans every message out to both the Read
+  snapshot and the event stream: a full snapshot first, then per-topic deltas.
+  A topic that goes silent beyond its freshness window emits `QualityBadStale`
+  (repeated at the window cadence while it stays silent, so point-quality
+  debouncing can accumulate) and returns to Good as soon as a new message
+  arrives. The event queue is bounded and drops with a counter rather than
+  blocking the rosbridge receive loop. The gateway skips periodic polling while
+  the stream is healthy and falls back to Read when it ends.
+- **ROS 2 per-topic freshness window**: topic lines accept an optional eighth
+  field `staleMs` (also `{"staleMs":...}` in the object form), overriding the
+  device-level window per topic: 0 disables the expiry check for that topic
+  (the right setting for low-rate and latched/one-shot topics) and leaving it
+  empty inherits the device default. Staleness no longer borrows
+  `QualityBadComms` (which means "the device rejected a request in-band") and
+  reports the new SDK code `QualityBadStale` (subcode 4: recoverable, back to
+  Good on the next message).
+- Adapts to SDK wire `APIVersion` 6 (SDK **v0.7.1**, which now combines source
+  timestamps and event push): read replies gain `TimestampMS`, event push is
+  implemented through `driver.Streamer` and keeps `APIVersion` unchanged, and
+  plugins in this repository must be rebuilt with the new SDK.
+- **ROS 2 device scan**: `ROS2.Bridge` declares `Discovery` (per-host unicast,
+  9090/TCP by default). A target counts as a hit when `/rosapi/topics` answers
+  over a fresh WebSocket, the same criterion as the connection test, so other
+  WebSocket services on 9090 are not misidentified. The subscription config in
+  the result is prefilled with every topic and type reported by rosapi, so a
+  one-click device collects immediately. Only robots with rosbridge enabled are
+  discoverable; DDS-only nodes are out of scope.
+- **ROS 2 point scan**: `ROS2.Bridge` declares `PointDiscovery`. Each topic is
+  temporarily subscribed and **one message is sampled**; its JSON fields are
+  expanded into `topic#field.path` points (nested objects and arrays included,
+  with arrays following the sampled length and a max-index cap). Types are
+  suggested as boolean/string/Double from the value shape. The default scope is
+  the topics already subscribed in the device config, which makes the listed
+  points immediately collectable; all topics can be listed through
+  `rosapi/topics` instead. It deliberately avoids `/rosapi/message_details`,
+  which crashes on several ROS 2 versions and takes down other calls on the
+  same rosapi node; sampling uses the collection path itself.
+
+### Fixed
+
+- **ROS 2 event stream drops under high rate**: the receive loop no longer
+  enqueues one event per message. It only marks the topic dirty, and a fixed
+  in-stream cadence (`streamFlushInterval`, 20ms by default) renders and flushes
+  it coalesced. Per-point rendering therefore also moves off the single receive
+  goroutine, so wide topics (dozens of joints, thousand-element arrays) no longer
+  stall the reader. High-rate topics never fill the 256-deep queue and the
+  newest value is never dropped. Event rate is now decoupled from message rate;
+  the cadence also caps sampling resolution and can be lowered if finer sampling
+  is needed.
+- **ROS 2 control watchdog race**: the timer carries a generation (`armGen`);
+  a late callback from a superseded timer no longer clobbers the newly armed
+  one, and a safe frame is not published right after a fresh write.
+- **ROS 2 stream close ordering**: the session stream registration is removed
+  before the channel is closed, so a consumer that reopens the stream
+  immediately after seeing it close can no longer hit "stream already open".
+- **ROS 2 Read performance**: parsed addresses are cached and each topic's
+  snapshot is fetched once per Read, cutting repeated parsing and lock traffic
+  for devices with many points.
+
 ## [0.6.2] - 2026-12-08
 
 ### 新增
