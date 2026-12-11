@@ -19,6 +19,11 @@ import (
 // errNotConnected 链路级错误：由 Read/Write 直接返回给采集引擎触发重连。
 var errNotConnected = errors.New("ros2: rosbridge 未连接")
 
+// errServiceRejected rosbridge 明确返回 result=false（服务不存在或执行失败）。
+// 这是设备侧的拒绝，不是链路故障：Write 把它映射为 WriteCodeRejected，
+// 不升级为整批 error。
+var errServiceRejected = errors.New("ros2: 服务调用被拒绝")
+
 type publishHandler func(msg any)
 
 type serviceResponse struct {
@@ -305,7 +310,7 @@ func (c *client) callService(ctx context.Context, service string, args any) (any
 	select {
 	case resp := <-ch:
 		if resp.Err != "" {
-			return nil, fmt.Errorf("ros2: 服务 %s 调用失败: %s", service, resp.Err)
+			return nil, fmt.Errorf("%w: 服务 %s: %s", errServiceRejected, service, resp.Err)
 		}
 		return resp.Values, nil
 	case <-ctx.Done():
@@ -327,6 +332,9 @@ func (c *client) send(v any) error {
 	if !c.isConnected() {
 		return errNotConnected
 	}
+	// 每次写都重置上限（见 writeTimeout 的说明）；超时后连接上的帧序已不可信，
+	// 下面的 fail 会关闭连接，由采集引擎重连。
+	_ = c.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	if err := c.conn.WriteMessage(websocket.TextMessage, data); err != nil {
 		c.fail(fmt.Errorf("rosbridge 写入失败: %w", err))
 		return err

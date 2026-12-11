@@ -27,6 +27,8 @@ type fakeBridge struct {
 	writeMu sync.Mutex
 	// services 服务名 → values。未登记的服务回 result=false（模拟 rosapi 不存在）。
 	services map[string]any
+	// silent 服务名 → 不回包（模拟调用超时）。
+	silent map[string]bool
 	// samples topic → 消息。订阅到这些 topic 时自动回推一条 publish（点扫测试用）。
 	samples map[string]any
 }
@@ -43,6 +45,7 @@ func newFakeBridge(t *testing.T) (*fakeBridge, string) {
 			},
 		},
 		samples: make(map[string]any),
+		silent:  make(map[string]bool),
 	}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +83,11 @@ func (fb *fakeBridge) serve(conn *websocket.Conn) {
 			service, _ := m["service"].(string)
 			fb.mu.Lock()
 			values, ok := fb.services[service]
+			silent := fb.silent[service]
 			fb.mu.Unlock()
+			if silent {
+				continue
+			}
 			fb.write(conn, map[string]any{
 				"op":      "service_response",
 				"id":      m["id"],
@@ -137,6 +144,13 @@ func (fb *fakeBridge) setService(service string, values any) {
 func (fb *fakeBridge) failService(service string) {
 	fb.mu.Lock()
 	delete(fb.services, service)
+	fb.mu.Unlock()
+}
+
+// setServiceSilent 让某个服务永不回包（模拟调用超时）。
+func (fb *fakeBridge) setServiceSilent(service string) {
+	fb.mu.Lock()
+	fb.silent[service] = true
 	fb.mu.Unlock()
 }
 

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -106,16 +107,24 @@ func (c *controlRuntime) armLocked() {
 // gen 与本定时器被装填时的代次一致才执行；不一致说明期间已经有更晚的
 // armLocked（新的写请求）或已关闭，本次回调作废 —— 既不会覆盖新装的定时器，
 // 也不会在刚写入之后误发安全帧。
+//
+// 安全帧就是设备此刻持有的帧，因此合并基座必须同步更新；否则看门狗把设备
+// 打到安全态之后，下一次单点写入会以安全态之前的旧帧为基座，把其它字段的
+// 旧值一并复活（例如急停后只写 linear.x 却恢复了旧的 angular.z）。
+//
+// publish 在锁内执行，与 writeControlTopic 的“持锁发布”保持同一顺序：
+// 若克隆完安全帧就释放锁，一条并发的写命令可能先发布成功、安全帧随后才
+// 落到链路上，把已确认的新命令覆盖回安全态。
 func (c *controlRuntime) fire(gen uint64) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.closed || gen != c.armGen {
-		c.mu.Unlock()
 		return
 	}
 	c.timer = nil
 	c.armGen++ // 本次已消费，同代迟到的回调不会重复发布
-	frame := cloneJSON(c.safe)
-	c.mu.Unlock()
+	frame := cloneJSON(c.safe).(map[string]any)
+	c.frame = frame
 
 	if err := c.sess.cli.publish(c.cfg.Topic, c.cfg.Type, c.cfg.QoS, frame); err != nil {
 		if c.limiter.allow("watchdog", time.Minute) {
@@ -124,10 +133,21 @@ func (c *controlRuntime) fire(gen uint64) {
 	}
 }
 
-// Write 实现 driver.Writer：把单点写入合并进控制帧后整帧发布。
+// serviceWrite 一条指向控制服务的写请求：点位下标 + 已解析的服务地址。
+type serviceWrite struct {
+	index int
+	addr  serviceAddress
+}
+
+// Write 实现 driver.Writer，支持两种互不冲突的上行通道：
 //
-// 单点失败进 WriteResult；只有链路级失败返回 error，调用方会把整批视为
-// “状态未知”。与 driver.Writer 的契约一致。
+//   - topic 控制帧（controlTopic）：地址 topic#field.path，单点写入合并进
+//     controlTemplate 后整帧 publish；
+//   - 控制服务（controlServices）：地址 service:/服务名[#参数路径]，合并
+//     参数后调用一次 ROS 2 Service，适合同步应答的一次性命令。
+//
+// 单点失败进 WriteResult；只有链路级失败（断链、服务调用超时）返回 error，
+// 调用方会把整批视为“状态未知”。与 driver.Writer 的契约一致。
 func (d *Driver) Write(reqs []driver.WriteRequest) ([]driver.WriteResult, error) {
 	results := make([]driver.WriteResult, len(reqs))
 	for i := range reqs {
@@ -135,10 +155,10 @@ func (d *Driver) Write(reqs []driver.WriteRequest) ([]driver.WriteResult, error)
 	}
 
 	s := d.current()
-	if s == nil || s.ctrl == nil {
+	if s == nil || (s.ctrl == nil && len(s.services) == 0) {
 		for i := range results {
 			results[i].Code = driver.WriteCodeUnsupported
-			results[i].Message = "该设备未配置控制 topic"
+			results[i].Message = "该设备未配置控制 topic 或控制服务"
 		}
 		return results, nil
 	}
@@ -146,13 +166,62 @@ func (d *Driver) Write(reqs []driver.WriteRequest) ([]driver.WriteResult, error)
 		return nil, fmt.Errorf("%w: %s", errNotConnected, s.cli.errString())
 	}
 
-	ctrl := s.ctrl
+	var topicIdx []int
+	groups := make(map[string][]serviceWrite)
+	for i := range reqs {
+		req := &reqs[i]
+		if !isServiceAddress(req.Name) {
+			topicIdx = append(topicIdx, i)
+			continue
+		}
+		addr, err := parseServiceAddress(req.Name)
+		if err != nil {
+			results[i].Code = driver.WriteCodeBadAddress
+			results[i].Message = err.Error()
+			continue
+		}
+		if _, ok := s.services[addr.Service]; !ok {
+			results[i].Code = driver.WriteCodeBadAddress
+			results[i].Message = fmt.Sprintf("控制服务 %s 未配置", addr.Service)
+			continue
+		}
+		groups[addr.Service] = append(groups[addr.Service], serviceWrite{index: i, addr: addr})
+	}
+
+	if len(topicIdx) > 0 {
+		if s.ctrl == nil {
+			for _, i := range topicIdx {
+				results[i].Code = driver.WriteCodeBadAddress
+				results[i].Message = "该设备未配置控制 topic"
+			}
+		} else if err := writeControlTopic(s.ctrl, reqs, topicIdx, results); err != nil {
+			return nil, err
+		}
+	}
+
+	if len(groups) > 0 {
+		names := make([]string, 0, len(groups))
+		for name := range groups {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			if err := writeService(s, s.services[name], reqs, groups[name], results); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return results, nil
+}
+
+// writeControlTopic 执行一组指向控制 topic 的写请求。
+func writeControlTopic(ctrl *controlRuntime, reqs []driver.WriteRequest, idx []int, results []driver.WriteResult) error {
 	ctrl.mu.Lock()
 	defer ctrl.mu.Unlock()
 
 	frame, _ := cloneJSON(ctrl.frame).(map[string]any)
 	changed := false
-	for i := range reqs {
+	for _, i := range idx {
 		req := &reqs[i]
 
 		addr, err := ParseAddress(req.Name)
@@ -178,13 +247,13 @@ func (d *Driver) Write(reqs []driver.WriteRequest) ([]driver.WriteResult, error)
 	}
 
 	if !changed {
-		return results, nil
+		return nil
 	}
 
 	if err := ctrl.sess.cli.publish(ctrl.cfg.Topic, ctrl.cfg.Type, ctrl.cfg.QoS, frame); err != nil {
-		return nil, fmt.Errorf("ros2: 发布控制帧失败: %w", err)
+		return fmt.Errorf("ros2: 发布控制帧失败: %w", err)
 	}
 	ctrl.frame = frame
 	ctrl.armLocked()
-	return results, nil
+	return nil
 }

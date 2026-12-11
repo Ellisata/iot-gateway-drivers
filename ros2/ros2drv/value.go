@@ -159,10 +159,18 @@ func coerceValue(s string, dataType string) (any, bool) {
 			return false, true
 		}
 		return nil, false
-	case typeInt32, typeInt64:
+	case typeInt32:
+		// 按 32 位范围解析：越界必须报 BadValue（SDK 对 BadValue 的定义包含
+		// “越界”），不能把超范围整数透传给 rosbridge 让设备侧截断或拒绝。
+		v, err := strconv.ParseInt(s, 10, 32)
+		return v, err == nil
+	case typeInt64:
 		v, err := strconv.ParseInt(s, 10, 64)
 		return v, err == nil
-	case typeUint32, typeUint64:
+	case typeUint32:
+		v, err := strconv.ParseUint(s, 10, 32)
+		return v, err == nil
+	case typeUint64:
 		v, err := strconv.ParseUint(s, 10, 64)
 		return v, err == nil
 	case typeFloat32:

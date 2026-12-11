@@ -12,7 +12,9 @@
 //
 // **控制**（可选）：实现 driver.Writer。ROS 2 消息是完整帧，单点写入会合并
 // 进 controlTemplate 描述的完整消息后整帧 publish；controlWatchdogMs > 0 时
-// 空闲超时会发布一次 controlSafeFrame。
+// 空闲超时会发布一次 controlSafeFrame。另可用 controlServices 把急停、
+// 模式切换、任务触发这类一次性命令映射为 ROS 2 Service 调用（请求-应答，
+// 可拿到服务明确的成功/拒绝结果）。
 //
 // **事件推送**：实现 driver.Streamer。收包协程把报文同时扇给 Read 快照与事件
 // 流，首次给全量快照，之后按 topic 推送增量；topic 超过 staleMs 时补发一次
@@ -63,7 +65,11 @@ const formROS2 = `{
      "info":"{{$t.controlTemplate_info}}"},
     {"type":"input","field":"controlSafeFrame","title":"{{$t.controlSafeFrame_title}}","$required":false,
      "props":{"type":"textarea","rows":5},
-     "info":"{{$t.controlSafeFrame_info}}"}
+     "info":"{{$t.controlSafeFrame_info}}"},
+    {"type":"input","field":"controlServices","title":"{{$t.controlServices_title}}","$required":false,
+     "props":{"type":"textarea","rows":5},
+     "value":"",
+     "info":"{{$t.controlServices_info}}"}
   ],
   "options": {
     "form":{"inline":false,"hideRequiredAsterisk":false,"labelPosition":"right","size":"default","labelWidth":"150px"},
@@ -91,7 +97,9 @@ const formROS2 = `{
         "controlTemplate_title":"控制帧模板",
         "controlTemplate_info":"控制消息的初始完整 JSON 对象。单点写入会合并进这个帧，因此模板里应包含消息的全部必填字段，例如 Twist 的 linear 与 angular",
         "controlSafeFrame_title":"安全帧",
-        "controlSafeFrame_info":"看门狗触发时发布的完整 JSON 对象，通常是零速度或保持位姿。留空时回退到控制帧模板"
+        "controlSafeFrame_info":"看门狗触发时发布的完整 JSON 对象，通常是零速度或保持位姿。留空时回退到控制帧模板",
+        "controlServices_title":"控制服务",
+        "controlServices_info":"可选。每行一个服务，格式为 service|type|timeoutMs|args，后三项可省略。适合急停、模式切换、任务触发这类一次性命令：调用是请求-应答式，能拿到服务明确的成功或拒绝。args 是服务请求的 JSON 对象模板，单点写入会按点位类型合并进去后整帧调用；type 可省略，写成 std_srvs/srv/Trigger 便于对照 ros2 service list -t；timeoutMs 留空用默认 3 秒。点位地址写 service:/服务名（无参数，写入值被忽略）或 service:/服务名#参数路径（逐字段传参）。应答含 success=false 时上报拒绝；调用超时按链路未知返回"
       },
       "en":{
         "url_title":"rosbridge URL",
@@ -114,7 +122,9 @@ const formROS2 = `{
         "controlTemplate_title":"Control frame template",
         "controlTemplate_info":"Initial complete JSON object of the control message. Single point writes are merged into this frame, so the template should contain every required field, such as linear and angular for Twist",
         "controlSafeFrame_title":"Safe frame",
-        "controlSafeFrame_info":"Complete JSON object published when the watchdog fires, usually zero velocity or a hold pose. Falls back to the control template when empty"
+        "controlSafeFrame_info":"Complete JSON object published when the watchdog fires, usually zero velocity or a hold pose. Falls back to the control template when empty",
+        "controlServices_title":"Control services",
+        "controlServices_info":"Optional. One service per line as service|type|timeoutMs|args, where the last three fields are optional. Suited to one-shot commands such as emergency stop, mode switching or task triggers: calls are request/response, so the service can explicitly accept or reject them. args is the service request as a JSON object template, and single point writes are merged into it by point type and the whole request is sent once. type can be omitted, and writing std_srvs/srv/Trigger makes it easy to cross-check ros2 service list -t. timeoutMs defaults to 3 seconds when empty. Use a point address of service:/service_name (no arguments, the written value is ignored) or service:/service_name#arg.path (per-field arguments). A response with success=false is reported as rejected, while a call timeout is reported as an unknown link state"
       }
     }
   }

@@ -23,8 +23,28 @@ type Config struct {
 	StaleMS int
 	// Topics 要订阅的 topic 列表，按 topic 名去重。
 	Topics []TopicConfig
-	// Control 控制下发配置，nil 表示该设备只读。
+	// Control 控制 topic 下发配置，nil 表示该设备不通过 topic 写。
 	Control *ControlConfig
+	// Services 控制服务下发配置，空表示该设备不通过 service 写。
+	//
+	// 与控制 topic 不同，service 是“请求-应答”的一次性命令，适合急停、
+	// 模式切换、任务触发这类没有持续状态的动作。两者相互独立，可以只配
+	// 其中一种，也可以同时配置。
+	Services []ServiceConfig
+}
+
+// ServiceConfig 一个控制服务（ROS 2 Service）的下发配置。
+type ServiceConfig struct {
+	// Service 服务名，必须以 / 开头，如 /emergency_stop。
+	Service string
+	// Type 服务类型（可选），如 std_srvs/srv/Trigger。rosbridge 调用时不需要，
+	// 填写便于对照 ros2 service list -t 的输出。
+	Type string
+	// Args 调用参数模板（JSON 对象）。写入菜单点的值时以此为基座合并；
+	// nil 表示按空对象调用。
+	Args map[string]any
+	// TimeoutMS 调用超时（毫秒），0 表示使用默认 serviceTimeout。
+	TimeoutMS int
 }
 
 // TopicConfig 一个 ROS 2 topic 的订阅参数。
@@ -87,6 +107,10 @@ const (
 	connectTimeout = 5 * time.Second
 	// serviceTimeout Ping 与 rosapi 调用上限。
 	serviceTimeout = 3 * time.Second
+	// writeTimeout 单次 WebSocket 写上限。rosbridge 侧网络停滞时，WriteMessage
+	// 会无限阻塞，把持有 ctrl.mu 或会话锁的写路径（以及随之而来的 Close、
+	// 重连）一起拖死；给每次写一个硬上限，超时后连接帧已不可信，按写失败断开。
+	writeTimeout = 5 * time.Second
 )
 
 // configRaw 是 protocol_json 的扁平形状。
@@ -104,6 +128,8 @@ type configRaw struct {
 	ControlWatchdogMS *int            `json:"controlWatchdogMs"`
 	ControlTemplate   json.RawMessage `json:"controlTemplate"`
 	ControlSafeFrame  json.RawMessage `json:"controlSafeFrame"`
+	// ControlServices 控制服务列表：数组对象写法或逐行文本（表单 textarea）。
+	ControlServices json.RawMessage `json:"controlServices"`
 }
 
 // ConfigFieldNames 返回表单应暴露的配置字段名（protocol_json 的键），按表单顺序。
@@ -112,7 +138,7 @@ func ConfigFieldNames() []string {
 	return []string{
 		"url", "topics", "staleMs",
 		"controlTopic", "controlType", "controlQoS", "controlWatchdogMs",
-		"controlTemplate", "controlSafeFrame",
+		"controlTemplate", "controlSafeFrame", "controlServices",
 	}
 }
 
@@ -170,6 +196,19 @@ func ParseConfig(protocolJSON string) (*Config, error) {
 		return nil, err
 	}
 	cfg.Control = ctrl
+
+	services, err := parseControlServices(raw.ControlServices)
+	if err != nil {
+		return nil, err
+	}
+	seenSvc := make(map[string]bool, len(services))
+	for _, svc := range services {
+		if seenSvc[svc.Service] {
+			return nil, fmt.Errorf("ros2 config: 控制服务 %q 重复", svc.Service)
+		}
+		seenSvc[svc.Service] = true
+	}
+	cfg.Services = services
 
 	return cfg, nil
 }
@@ -479,6 +518,140 @@ func parseControl(raw *configRaw) (*ControlConfig, error) {
 		Template:   raw.ControlTemplate,
 		SafeFrame:  raw.ControlSafeFrame,
 	}, nil
+}
+
+// parseControlServices 解析控制服务列表，接受两种写法：
+//
+//  1. JSON 数组：元素可以是对象 {"service":..., "type":..., "timeoutMs":..., "args":{...}}，
+//     也可以是字符串 "service|type|timeoutMs|argsJSON"；
+//  2. 单个 JSON 字符串：按行拆分，每行是一条 "service|type|timeoutMs|argsJSON"。
+//
+// 表单用第 2 种（textarea 最好填），程序化配置用第 1 种。空字符串按“未配置”
+// 处理，与表单提交空 textarea 的形态对齐。
+func parseControlServices(raw json.RawMessage) ([]ServiceConfig, error) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || string(b) == "null" {
+		return nil, nil
+	}
+	if b[0] == '"' {
+		var text string
+		if err := json.Unmarshal(b, &text); err != nil {
+			return nil, fmt.Errorf("ros2 config: controlServices 不是合法字符串: %w", err)
+		}
+		var out []ServiceConfig
+		for _, line := range strings.Split(text, "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			svc, err := parseServiceSpec(line)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, svc)
+		}
+		return out, nil
+	}
+	if b[0] != '[' {
+		return nil, fmt.Errorf("ros2 config: controlServices 必须是数组或按行分隔的字符串")
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(b, &items); err != nil {
+		return nil, fmt.Errorf("ros2 config: controlServices 不是合法数组: %w", err)
+	}
+	out := make([]ServiceConfig, 0, len(items))
+	for _, item := range items {
+		s := bytes.TrimSpace(item)
+		if len(s) == 0 {
+			continue
+		}
+		if s[0] == '"' {
+			var line string
+			if err := json.Unmarshal(s, &line); err != nil {
+				return nil, fmt.Errorf("ros2 config: controlServices 元素不是合法字符串: %w", err)
+			}
+			svc, err := parseServiceSpec(line)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, svc)
+			continue
+		}
+		var obj serviceObject
+		if err := json.Unmarshal(s, &obj); err != nil {
+			return nil, fmt.Errorf("ros2 config: controlServices 元素形状不正确: %w", err)
+		}
+		svc, err := obj.config()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, svc)
+	}
+	return out, nil
+}
+
+// serviceObject 数组元素的对象形状。
+type serviceObject struct {
+	Service   string          `json:"service"`
+	Type      string          `json:"type"`
+	TimeoutMS *int            `json:"timeoutMs"`
+	Args      json.RawMessage `json:"args"`
+}
+
+func (o serviceObject) config() (ServiceConfig, error) {
+	svc := ServiceConfig{Service: o.Service, Type: o.Type}
+	if o.TimeoutMS != nil {
+		svc.TimeoutMS = *o.TimeoutMS
+	}
+	args, err := parseObjectRaw(o.Args, "控制服务参数")
+	if err != nil {
+		return ServiceConfig{}, err
+	}
+	svc.Args = args
+	return normalizeService(svc)
+}
+
+// parseServiceSpec 解析 "service|type|timeoutMs|argsJSON"，后三项可省略。
+// argsJSON 本身可能含 |，因此只切前 3 个分隔符。
+func parseServiceSpec(line string) (ServiceConfig, error) {
+	parts := strings.SplitN(line, "|", 4)
+	svc := ServiceConfig{Service: strings.TrimSpace(parts[0])}
+	if len(parts) > 1 {
+		svc.Type = strings.TrimSpace(parts[1])
+	}
+	if len(parts) > 2 && strings.TrimSpace(parts[2]) != "" {
+		n, err := strconv.Atoi(strings.TrimSpace(parts[2]))
+		if err != nil {
+			return ServiceConfig{}, fmt.Errorf("ros2 config: 控制服务 %q 的 timeoutMs 不是整数", svc.Service)
+		}
+		svc.TimeoutMS = n
+	}
+	if len(parts) > 3 && strings.TrimSpace(parts[3]) != "" {
+		args, err := parseObjectRaw(json.RawMessage(strings.TrimSpace(parts[3])), "控制服务参数")
+		if err != nil {
+			return ServiceConfig{}, err
+		}
+		svc.Args = args
+	}
+	return normalizeService(svc)
+}
+
+func normalizeService(svc ServiceConfig) (ServiceConfig, error) {
+	svc.Service = strings.TrimSpace(svc.Service)
+	if svc.Service == "" {
+		return ServiceConfig{}, fmt.Errorf("ros2 config: 控制服务的 service 名不能为空")
+	}
+	if !strings.HasPrefix(svc.Service, "/") {
+		return ServiceConfig{}, fmt.Errorf("ros2 config: 控制服务 %q 必须以 / 开头", svc.Service)
+	}
+	if strings.ContainsAny(svc.Service, " \t\r\n#|") {
+		return ServiceConfig{}, fmt.Errorf("ros2 config: 控制服务 %q 含空白、# 或 |", svc.Service)
+	}
+	svc.Type = normalizeMessageType(svc.Type)
+	if svc.TimeoutMS < 0 {
+		return ServiceConfig{}, fmt.Errorf("ros2 config: 控制服务 %q 的 timeoutMs 不能为负数", svc.Service)
+	}
+	return svc, nil
 }
 
 func validateObject(raw json.RawMessage, field string) error {

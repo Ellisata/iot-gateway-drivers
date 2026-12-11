@@ -6,7 +6,7 @@ All notable changes to the official iot-gateway drivers are documented here.
 Chinese entries come first under each release, followed by English entries.
 This repository is versioned independently from the gateway and the SDK.
 
-## [Unreleased]
+## [0.7.0] - 2026-12-11
 
 ### 新增
 
@@ -47,20 +47,17 @@ This repository is versioned independently from the gateway and the SDK.
   也可选「全部 topic」经 `rosapi/topics` 列出。不依赖
   `/rosapi/message_details` —— 该服务在多个 ROS 2 版本上会崩溃并拖垮同一
   rosapi 节点的其它调用；采样走的是采集链路本身。
-
-### 修复
-
-- **ROS 2 事件流高频丢帧**：收包协程不再为每条报文直接投递事件，而是把 topic
-  标成 dirty，由流内固定节奏（`streamFlushInterval`，默认 20ms）合并渲染并发送。
-  逐点渲染也因此从唯一读协程下沉到该节奏，宽 topic（几十个关节、上千点数组）
-  不再阻塞收包。高频 topic 不会灌满 256 深的事件队列，最新值也不会因队列满被
-  丢弃，事件速率与报文速率彻底解耦；该节奏同时是采样分辨率上限，需要时可调小。
-- **ROS 2 控制看门狗竞态**：定时器带代次（`armGen`），迟到的旧回调（期间发生了
-  新写入或已关闭）不再覆盖新定时器，也不会在写入后误发安全帧。
-- **ROS 2 流关闭顺序**：关闭 channel 前先摘除会话流登记，消费者看到关闭后立即
-  重建流时不再可能撞上 "stream already open"。
-- **ROS 2 Read 性能**：缓存地址解析结果，并按 topic 复用一次快照查询，点位多时
-  减少重复解析与锁开销。
+- **ROS 2 控制服务下发**：`ROS2.Bridge` 新增 `controlServices` 配置，把急停、
+  模式切换、任务触发这类一次性命令映射为 ROS 2 Service 调用（请求-应答，
+  可拿到服务明确的成功/拒绝，正好补足 `controlTopic` 只能 fire-and-forget
+  发布状态帧的盲区）。每行一个服务，格式 `service|type|timeoutMs|args`
+  （也接受对象数组，风格与 topics 一致）。点位地址 `service:/服务名` 表示
+  无参数触发（写入值被忽略，适合 `std_srvs/Trigger`），
+  `service:/服务名#参数路径` 表示按点位类型把值合并进 args 模板后整帧调用；
+  同一次批量写指向同一服务只调用一次。服务明确拒绝（rosbridge
+  `result=false` 或应答 `success=false`）逐点报 `WriteCodeRejected`，调用
+  超时与断链属于链路级失败返回 error，调用方按整批状态未知处理。与
+  `controlTopic` 相互独立，可单用或同时使用。
 
 ### Added
 
@@ -119,27 +116,24 @@ This repository is versioned independently from the gateway and the SDK.
   `rosapi/topics` instead. It deliberately avoids `/rosapi/message_details`,
   which crashes on several ROS 2 versions and takes down other calls on the
   same rosapi node; sampling uses the collection path itself.
+- **ROS 2 control services**: `ROS2.Bridge` gains a `controlServices` config
+  that maps one-shot commands such as emergency stop, mode switching and task
+  triggers to ROS 2 Service calls (request/response, with an explicit
+  accepted/rejected answer from the service — exactly the blind spot of
+  `controlTopic`, which can only fire-and-forget state frames). One service
+  per line as `service|type|timeoutMs|args` (the object-array style used by
+  topics is also accepted). A point address of `service:/name` is a
+  no-argument trigger (the written value is ignored, suitable for
+  `std_srvs/Trigger`), while `service:/name#arg.path` merges the point value
+  into the args template by point type and sends the whole request once. All
+  points targeting the same service in one batch write trigger exactly one
+  call. An explicit service rejection (rosbridge `result=false` or a
+  `success=false` response) is reported per point as `WriteCodeRejected`;
+  call timeouts and disconnects are link-level failures that return an error,
+  so the caller treats the whole batch as unknown. Independent of
+  `controlTopic`; either or both can be configured.
 
-### Fixed
 
-- **ROS 2 event stream drops under high rate**: the receive loop no longer
-  enqueues one event per message. It only marks the topic dirty, and a fixed
-  in-stream cadence (`streamFlushInterval`, 20ms by default) renders and flushes
-  it coalesced. Per-point rendering therefore also moves off the single receive
-  goroutine, so wide topics (dozens of joints, thousand-element arrays) no longer
-  stall the reader. High-rate topics never fill the 256-deep queue and the
-  newest value is never dropped. Event rate is now decoupled from message rate;
-  the cadence also caps sampling resolution and can be lowered if finer sampling
-  is needed.
-- **ROS 2 control watchdog race**: the timer carries a generation (`armGen`);
-  a late callback from a superseded timer no longer clobbers the newly armed
-  one, and a safe frame is not published right after a fresh write.
-- **ROS 2 stream close ordering**: the session stream registration is removed
-  before the channel is closed, so a consumer that reopens the stream
-  immediately after seeing it close can no longer hit "stream already open".
-- **ROS 2 Read performance**: parsed addresses are cached and each topic's
-  snapshot is fetched once per Read, cutting repeated parsing and lock traffic
-  for devices with many points.
 
 ## [0.6.2] - 2026-12-08
 

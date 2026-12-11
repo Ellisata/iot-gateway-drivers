@@ -38,7 +38,10 @@ type session struct {
 	// 直接查表，不在热路径上重复解析 nil/继承语义。
 	topicStale map[string]int
 	ctrl       *controlRuntime
-	limiter    *rateLimiter
+	// services 控制服务名 → 配置。写路径按地址里的服务名查表，未登记的服务
+	// 逐点报 BadAddress，不会把任意 service 名透传给 rosbridge。
+	services map[string]ServiceConfig
+	limiter  *rateLimiter
 
 	mu      sync.RWMutex
 	samples map[string]*topicSnapshot
@@ -60,9 +63,13 @@ func newSession(cfg *Config, cli *client) *session {
 		topicSet:   make(map[string]bool, len(cfg.Topics)),
 		stampPaths: make(map[string][]Segment, len(cfg.Topics)),
 		topicStale: make(map[string]int, len(cfg.Topics)),
+		services:   make(map[string]ServiceConfig, len(cfg.Services)),
 		limiter:    newRateLimiter(),
 		samples:    make(map[string]*topicSnapshot, len(cfg.Topics)),
 		addrCache:  make(map[string]Address),
+	}
+	for _, svc := range cfg.Services {
+		s.services[svc.Service] = svc
 	}
 	for _, t := range cfg.Topics {
 		s.topicSet[t.Topic] = true
@@ -136,11 +143,14 @@ func (s *session) snapshot(topic string) (any, time.Time, int64, bool) {
 
 func (s *session) close() {
 	s.stopStream()
-	if s.ctrl != nil {
-		s.ctrl.stop()
-	}
+	// 先断链路再停控制：正在 publish 的写会阻塞在 WriteMessage 上并持有
+	// ctrl.mu，只有 cli.close()（关闭连接）能把它唤醒；反过来先等 ctrl.stop()
+	// 会在写卡住时互等，Close/重连一起挂死。
 	if s.cli != nil {
 		s.cli.close()
+	}
+	if s.ctrl != nil {
+		s.ctrl.stop()
 	}
 }
 

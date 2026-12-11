@@ -114,6 +114,81 @@ func TestParseConfigControl(t *testing.T) {
 	}
 }
 
+func TestParseConfigControlServices(t *testing.T) {
+	cfg, err := ParseConfig(`{
+		"url": "ws://robot:9090",
+		"topics": ["/joint_states"],
+		"controlServices": [
+			{"service": "/emergency_stop", "type": "std_srvs/srv/Trigger", "timeoutMs": 1500, "args": {}},
+			"/set_mode|my_robot/srv/SetMode|2000|{\"mode\":0}",
+			"/report"
+		]
+	}`)
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if len(cfg.Services) != 3 {
+		t.Fatalf("services = %+v", cfg.Services)
+	}
+	s0 := cfg.Services[0]
+	if s0.Service != "/emergency_stop" || s0.Type != "std_srvs/srv/Trigger" || s0.TimeoutMS != 1500 {
+		t.Errorf("service[0] = %+v", s0)
+	}
+	if s0.Args == nil || len(s0.Args) != 0 {
+		t.Errorf("service[0].Args = %#v，期望空对象", s0.Args)
+	}
+	s1 := cfg.Services[1]
+	if s1.Type != "my_robot/srv/SetMode" || s1.TimeoutMS != 2000 {
+		t.Errorf("service[1] = %+v", s1)
+	}
+	if mode, ok := s1.Args["mode"].(float64); !ok || mode != 0 {
+		t.Errorf("service[1].Args = %#v", s1.Args)
+	}
+	s2 := cfg.Services[2]
+	if s2.Type != "" || s2.TimeoutMS != 0 || s2.Args != nil {
+		t.Errorf("service[2] = %+v，期望全默认", s2)
+	}
+}
+
+func TestParseConfigControlServicesLineForm(t *testing.T) {
+	cfg, err := ParseConfig(`{
+		"url": "ws://robot:9090",
+		"topics": ["/joint_states"],
+		"controlServices": "# 注释行\n/estop|||{}\n/set_mode|std_srvs/srv/SetBool|1000|{\"data\":true}\n"
+	}`)
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if len(cfg.Services) != 2 {
+		t.Fatalf("services = %+v", cfg.Services)
+	}
+	if cfg.Services[0].Service != "/estop" || cfg.Services[0].TimeoutMS != 0 {
+		t.Errorf("service[0] = %+v", cfg.Services[0])
+	}
+	if got := cfg.Services[1].Args["data"]; got != true {
+		t.Errorf("service[1].Args = %#v", cfg.Services[1].Args)
+	}
+	if cfg.Services[1].TimeoutMS != 1000 {
+		t.Errorf("service[1] = %+v", cfg.Services[1])
+	}
+}
+
+// TestControlServicesFormDefaults 表单未填时提交空字符串，必须等同于未配置，
+// 否则每个 ROS 设备都会被误判成配了控制服务。
+func TestControlServicesFormDefaults(t *testing.T) {
+	cfg, err := ParseConfig(`{
+		"url": "ws://robot:9090",
+		"topics": ["/joint_states"],
+		"controlServices": ""
+	}`)
+	if err != nil {
+		t.Fatalf("ParseConfig: %v", err)
+	}
+	if len(cfg.Services) != 0 {
+		t.Errorf("services = %+v，期望空", cfg.Services)
+	}
+}
+
 // TestParseConfigTopicStale topic 级新鲜度窗口：对象/行两种写法、0 关闭、
 // 缺省（nil）继承设备级。这三态必须能区分开 —— 0 与"没配"是相反的含义。
 func TestParseConfigTopicStale(t *testing.T) {
@@ -232,6 +307,13 @@ func TestParseConfigErrors(t *testing.T) {
 		{"控制缺 type", `{"url":"ws://x:9090","topics":["/a"],"controlTopic":"/cmd"}`, "controlType"},
 		{"控制模板不是对象", `{"url":"ws://x:9090","topics":["/a"],"controlTopic":"/cmd","controlType":"t","controlTemplate":[1]}`, "JSON 对象"},
 		{"负 stale", `{"url":"ws://x:9090","topics":["/a"],"staleMs":-1}`, "负数"},
+		{"控制服务缺名", `{"url":"ws://x:9090","topics":["/a"],"controlServices":["|std_srvs/srv/Trigger"]}`, "不能为空"},
+		{"控制服务不以 / 开头", `{"url":"ws://x:9090","topics":["/a"],"controlServices":["estop"]}`, "必须以 / 开头"},
+		{"重复控制服务", `{"url":"ws://x:9090","topics":["/a"],"controlServices":["/estop","/estop"]}`, "重复"},
+		{"坏服务超时", `{"url":"ws://x:9090","topics":["/a"],"controlServices":["/estop||x"]}`, "timeoutMs"},
+		{"负服务超时", `{"url":"ws://x:9090","topics":["/a"],"controlServices":[{"service":"/estop","timeoutMs":-1}]}`, "不能为负数"},
+		{"服务参数不是对象", `{"url":"ws://x:9090","topics":["/a"],"controlServices":["/estop|||[]"]}`, "JSON 对象"},
+		{"controlServices 形状错误", `{"url":"ws://x:9090","topics":["/a"],"controlServices":5}`, "数组或按行分隔"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
