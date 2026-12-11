@@ -27,9 +27,10 @@
 | `abb/` | ABB.RWS |
 | `dlt645/` | DLT645.Serial / DLT645.TCP |
 | `iec104/` | IEC104（IEC 60870-5-104 主站） |
+| `ros2/` | ROS2.Bridge（ROS 2 rosbridge 订阅采集） |
 
 > **控制下发**：Modbus、S7、三菱 MC、FINS、Omron CIP、Rockwell CIP、FANUC CIP、
-> OPC UA 与 IEC104 均已实现 `driver.Writer` 并声明 `Writable: true`。网关侧还需打开
+> OPC UA、IEC104 与 ROS 2 均已实现 `driver.Writer` 并声明 `Writable: true`。网关侧还需打开
 > `control.enabled`，且点位 `rw_permission` 含 `W` 才会真正下发。可写范围：
 >
 > - Modbus：线圈（0x）与保持寄存器（4x）；
@@ -48,7 +49,11 @@
 >   短浮点设定值（C_SE_NA/NB/NC_1）。点位数据类型决定命令类型：bool→单点、
 >   int/float→标度化/短浮点设定值，扩展类型 DoubleCommand / SetpointNormalized /
 >   SetpointScaled / SetpointFloat 用于逐点区分；站端要求先选择的设备把
->   `commandMode` 设为 `select`（先发 S/E=1，肯定确认后再发 S/E=0）。
+>   `commandMode` 设为 `select`（先发 S/E=1，肯定确认后再发 S/E=0）；
+> - ROS 2：`controlTopic` 把单点写入合并进控制帧模板后整帧发布（可配看门狗与
+>   安全帧），或 `controlServices` 把一次性命令映射为 ROS 2 Service 调用
+>   （`service:/名称[#参数路径]`，请求-应答，可拿到服务明确的成功或拒绝）；两者可
+>   单用或同时使用。
 >
 > FANUC CIP 的数值寄存器支持块读（`Get_Attribute_All`）：默认 100 个/请求、
 > 上限 124；设为 1 关闭。首次块读会用单点读交叉校验，设备拒绝或数据错位时

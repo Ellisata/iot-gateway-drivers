@@ -33,9 +33,10 @@ remain AGPL-3.0.
 | `abb/` | ABB.RWS |
 | `dlt645/` | DLT645.Serial / DLT645.TCP |
 | `iec104/` | IEC104 (IEC 60870-5-104 master) |
+| `ros2/` | ROS2.Bridge (ROS 2 rosbridge subscription) |
 
 > **Control writes**: Modbus, S7, Mitsubishi MC, FINS, Omron CIP, Rockwell CIP,
-> FANUC CIP, OPC UA and IEC104 implement `driver.Writer` and declare `Writable: true`. The
+> FANUC CIP, OPC UA, IEC104 and ROS 2 implement `driver.Writer` and declare `Writable: true`. The
 > gateway must also enable `control.enabled`, and the point must have `W` in
 > `rw_permission`. Writable areas:
 >
@@ -59,7 +60,12 @@ remain AGPL-3.0.
 >   setpoint; the extended types DoubleCommand / SetpointNormalized /
 >   SetpointScaled / SetpointFloat distinguish them per point. Set
 >   `commandMode=select` for stations that require select-before-operate (S/E=1
->   first, then S/E=0 after a positive acknowledgement).
+>   first, then S/E=0 after a positive acknowledgement);
+> - ROS 2: `controlTopic` merges single point writes into the control frame
+>   template and publishes the whole frame (with an optional watchdog and safe
+>   frame), or `controlServices` maps one-shot commands to ROS 2 Service calls
+>   (`service:/name[#arg.path]`, request/response with an explicit accept or
+>   reject); either can be used alone or together.
 >
 > FANUC CIP supports block reads of numeric registers (`Get_Attribute_All`):
 > 100 registers per request by default, max 124; set 1 to disable. The first
