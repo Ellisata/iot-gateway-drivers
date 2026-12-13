@@ -65,7 +65,12 @@ remain AGPL-3.0.
 >   template and publishes the whole frame (with an optional watchdog and safe
 >   frame), or `controlServices` maps one-shot commands to ROS 2 Service calls
 >   (`service:/name[#arg.path]`, request/response with an explicit accept or
->   reject); either can be used alone or together.
+>   reject); either can be used alone or together. `actions` configures ROS 2
+>   Actions: write `action:/name#field` to send a goal (a successful write only
+>   means the goal was accepted), read `action:/name#_state`
+>   (ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT), `#_progress`,
+>   `#_result`, `#_goal_id`, `#_elapsed_ms` and `#_error` to track execution,
+>   and write `action:/name#_cancel` to cancel the current goal.
 >
 > FANUC CIP supports block reads of numeric registers (`Get_Attribute_All`):
 > 100 registers per request by default, max 124; set 1 to disable. The first

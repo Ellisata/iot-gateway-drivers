@@ -31,6 +31,35 @@ type Config struct {
 	// 模式切换、任务触发这类没有持续状态的动作。两者相互独立，可以只配
 	// 其中一种，也可以同时配置。
 	Services []ServiceConfig
+	// Actions ROS 2 Action 任务配置，空表示该设备不通过 action 下发。
+	//
+	// rosbridge 没有原生的 action op：一个 Action 在线上是 send_goal /
+	// get_result / cancel_goal 三个服务加 feedback / status 两个 topic。
+	// 驱动在这里补齐编排：写 action 点即发出 goal，按 UUID 关联反馈与状态，
+	// 并把生命周期状态、反馈、结果暴露成只读点位。
+	Actions []ActionConfig
+}
+
+// ActionConfig 一个 ROS 2 Action Server 的下发与跟踪配置。
+type ActionConfig struct {
+	// Name Action Server 名，必须以 / 开头，如 /pick_place。
+	// 驱动据此调用 <name>/_action/{send_goal,get_result,cancel_goal} 并订阅
+	// <name>/_action/{feedback,status}。
+	Name string
+	// Type Action 类型，如 my_robot/action/PickPlace。可选，仅用于推导
+	// feedback topic 的消息类型；留空时由 rosbridge 自行推断。
+	Type string
+	// GoalTemplate goal 消息的完整 JSON 对象（不含 goal_id）。写入的
+	// action 点位值会按字段路径合并进这个模板后再整帧下发。
+	GoalTemplate map[string]any
+	// ResultTimeoutMS 从 goal 被接受至终态的时限（毫秒）。0 表示不判超时，
+	// 由任务引擎自己控制截止时间。
+	ResultTimeoutMS int
+	// FeedbackThrottleMS feedback topic 的订阅节流（毫秒），0 表示不节流。
+	FeedbackThrottleMS int
+	// SingleFlight 同一 action 是否同时只允许一个未结束的 goal。默认 true：
+	// 机器人作业单元通常一次只执行一个任务，并发 goal 会互相覆盖工位状态。
+	SingleFlight bool
 }
 
 // ServiceConfig 一个控制服务（ROS 2 Service）的下发配置。
@@ -130,6 +159,9 @@ type configRaw struct {
 	ControlSafeFrame  json.RawMessage `json:"controlSafeFrame"`
 	// ControlServices 控制服务列表：数组对象写法或逐行文本（表单 textarea）。
 	ControlServices json.RawMessage `json:"controlServices"`
+	// Actions Action 配置列表：JSON 数组对象，或包成字符串的同一形状
+	// （表单 textarea 提交的是字符串）。
+	Actions json.RawMessage `json:"actions"`
 }
 
 // ConfigFieldNames 返回表单应暴露的配置字段名（protocol_json 的键），按表单顺序。
@@ -138,7 +170,7 @@ func ConfigFieldNames() []string {
 	return []string{
 		"url", "topics", "staleMs",
 		"controlTopic", "controlType", "controlQoS", "controlWatchdogMs",
-		"controlTemplate", "controlSafeFrame", "controlServices",
+		"controlTemplate", "controlSafeFrame", "controlServices", "actions",
 	}
 }
 
@@ -209,6 +241,19 @@ func ParseConfig(protocolJSON string) (*Config, error) {
 		seenSvc[svc.Service] = true
 	}
 	cfg.Services = services
+
+	actions, err := parseActions(raw.Actions)
+	if err != nil {
+		return nil, err
+	}
+	seenAct := make(map[string]bool, len(actions))
+	for _, act := range actions {
+		if seenAct[act.Name] {
+			return nil, fmt.Errorf("ros2 config: action %q 重复", act.Name)
+		}
+		seenAct[act.Name] = true
+	}
+	cfg.Actions = actions
 
 	return cfg, nil
 }
@@ -588,6 +633,116 @@ func parseControlServices(raw json.RawMessage) ([]ServiceConfig, error) {
 		out = append(out, svc)
 	}
 	return out, nil
+}
+
+// parseActions 解析 Action 配置列表，接受两种写法：
+//
+//  1. JSON 数组：元素是对象 {"name":..., "type":..., "goalTemplate":{...},
+//     "resultTimeoutMs":..., "feedbackThrottleMs":..., "singleFlight":...}；
+//  2. 单个 JSON 字符串：字符串内容是同样的 JSON 数组。表单 textarea 提交的
+//     就是字符串，和 controlTemplate 的处理一致。
+//
+// 空串/空数组按“未配置”处理。
+func parseActions(raw json.RawMessage) ([]ActionConfig, error) {
+	b := bytes.TrimSpace(raw)
+	if len(b) == 0 || string(b) == "null" {
+		return nil, nil
+	}
+	if b[0] == '"' {
+		var text string
+		if err := json.Unmarshal(b, &text); err != nil {
+			return nil, fmt.Errorf("ros2 config: actions 不是合法字符串: %w", err)
+		}
+		b = bytes.TrimSpace([]byte(text))
+		if len(b) == 0 {
+			return nil, nil
+		}
+	}
+	if b[0] != '[' {
+		return nil, fmt.Errorf("ros2 config: actions 必须是 JSON 数组")
+	}
+	var items []actionObject
+	if err := json.Unmarshal(b, &items); err != nil {
+		return nil, fmt.Errorf("ros2 config: actions 不是合法数组: %w", err)
+	}
+	out := make([]ActionConfig, 0, len(items))
+	for _, obj := range items {
+		act, err := obj.config()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, act)
+	}
+	return out, nil
+}
+
+// actionObject 数组元素的对象形状。
+type actionObject struct {
+	Name               string          `json:"name"`
+	Type               string          `json:"type"`
+	GoalTemplate       json.RawMessage `json:"goalTemplate"`
+	ResultTimeoutMS    *int            `json:"resultTimeoutMs"`
+	FeedbackThrottleMS *int            `json:"feedbackThrottleMs"`
+	SingleFlight       *bool           `json:"singleFlight"`
+}
+
+func (o actionObject) config() (ActionConfig, error) {
+	act := ActionConfig{Name: o.Name, Type: o.Type, SingleFlight: true}
+	if o.ResultTimeoutMS != nil {
+		act.ResultTimeoutMS = *o.ResultTimeoutMS
+	}
+	if o.FeedbackThrottleMS != nil {
+		act.FeedbackThrottleMS = *o.FeedbackThrottleMS
+	}
+	if o.SingleFlight != nil {
+		act.SingleFlight = *o.SingleFlight
+	}
+	goal, err := parseObjectRaw(o.GoalTemplate, "action goalTemplate")
+	if err != nil {
+		return ActionConfig{}, err
+	}
+	act.GoalTemplate = goal
+	return normalizeAction(act)
+}
+
+func normalizeAction(act ActionConfig) (ActionConfig, error) {
+	act.Name = strings.TrimSpace(act.Name)
+	if act.Name == "" {
+		return ActionConfig{}, fmt.Errorf("ros2 config: action 的 name 不能为空")
+	}
+	if !strings.HasPrefix(act.Name, "/") {
+		return ActionConfig{}, fmt.Errorf("ros2 config: action %q 的 name 必须以 / 开头", act.Name)
+	}
+	if strings.ContainsAny(act.Name, " \t\r\n#|:") {
+		return ActionConfig{}, fmt.Errorf("ros2 config: action %q 的 name 含空白、#、| 或 :", act.Name)
+	}
+	// 用户很容易误填成 "<name>/_action/send_goal" 这类内部接口名；这里直接拒绝，
+	// 比在运行期拼出 "_action/_action/send_goal" 后报服务不存在更可读。
+	if strings.Contains(act.Name, "/_action") {
+		return ActionConfig{}, fmt.Errorf("ros2 config: action %q 只要 Action Server 名，不要带 /_action 内部接口", act.Name)
+	}
+	act.Type = normalizeActionType(act.Type)
+	if act.ResultTimeoutMS < 0 {
+		return ActionConfig{}, fmt.Errorf("ros2 config: action %q 的 resultTimeoutMs 不能为负数", act.Name)
+	}
+	if act.FeedbackThrottleMS < 0 {
+		return ActionConfig{}, fmt.Errorf("ros2 config: action %q 的 feedbackThrottleMs 不能为负数", act.Name)
+	}
+	return act, nil
+}
+
+// normalizeActionType 把 my_robot/PickPlace 补成 my_robot/action/PickPlace。
+// 已经带 /action/ 的原样保留；空串表示不填，由 rosbridge 推断。
+func normalizeActionType(s string) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	parts := strings.Split(s, "/")
+	if len(parts) == 2 {
+		return parts[0] + "/action/" + parts[1]
+	}
+	return s
 }
 
 // serviceObject 数组元素的对象形状。

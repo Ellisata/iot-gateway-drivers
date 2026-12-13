@@ -69,7 +69,11 @@ const formROS2 = `{
     {"type":"input","field":"controlServices","title":"{{$t.controlServices_title}}","$required":false,
      "props":{"type":"textarea","rows":5},
      "value":"",
-     "info":"{{$t.controlServices_info}}"}
+     "info":"{{$t.controlServices_info}}"},
+    {"type":"input","field":"actions","title":"{{$t.actions_title}}","$required":false,
+     "props":{"type":"textarea","rows":8},
+     "value":"",
+     "info":"{{$t.actions_info}}"}
   ],
   "options": {
     "form":{"inline":false,"hideRequiredAsterisk":false,"labelPosition":"right","size":"default","labelWidth":"150px"},
@@ -99,7 +103,9 @@ const formROS2 = `{
         "controlSafeFrame_title":"安全帧",
         "controlSafeFrame_info":"看门狗触发时发布的完整 JSON 对象，通常是零速度或保持位姿。留空时回退到控制帧模板",
         "controlServices_title":"控制服务",
-        "controlServices_info":"可选。每行一个服务，格式为 service|type|timeoutMs|args，后三项可省略。适合急停、模式切换、任务触发这类一次性命令：调用是请求-应答式，能拿到服务明确的成功或拒绝。args 是服务请求的 JSON 对象模板，单点写入会按点位类型合并进去后整帧调用；type 可省略，写成 std_srvs/srv/Trigger 便于对照 ros2 service list -t；timeoutMs 留空用默认 3 秒。点位地址写 service:/服务名（无参数，写入值被忽略）或 service:/服务名#参数路径（逐字段传参）。应答含 success=false 时上报拒绝；调用超时按链路未知返回"
+        "controlServices_info":"可选。每行一个服务，格式为 service|type|timeoutMs|args，后三项可省略。适合急停、模式切换、任务触发这类一次性命令：调用是请求-应答式，能拿到服务明确的成功或拒绝。args 是服务请求的 JSON 对象模板，单点写入会按点位类型合并进去后整帧调用；type 可省略，写成 std_srvs/srv/Trigger 便于对照 ros2 service list -t；timeoutMs 留空用默认 3 秒。点位地址写 service:/服务名（无参数，写入值被忽略）或 service:/服务名#参数路径（逐字段传参）。应答含 success=false 时上报拒绝；调用超时按链路未知返回",
+        "actions_title":"Action 任务",
+        "actions_info":"可选。JSON 数组，每项一个 ROS 2 Action Server，例如 [{\"name\":\"/pick_place\",\"type\":\"my_robot/action/PickPlace\",\"goalTemplate\":{\"target\":{\"x\":0}},\"resultTimeoutMs\":60000,\"feedbackThrottleMs\":0,\"singleFlight\":true}]。name 只写 Action Server 名并带前导 /，不要带 /_action；goalTemplate 是完整 goal 消息（不含 goal_id），写 action:/pick_place#字段 的点位值会合并进去；resultTimeoutMs 为 goal 被接受至终态的时限，0 不判超时；singleFlight 默认 true。只读状态点：action:/pick_place#_state（ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT）、#_goal_id、#_progress、#_result、#_elapsed_ms、#_error；写 action:/pick_place#_cancel 取消当前 goal。写入返回成功只代表 goal 被接受，是否完成要看 _state"
       },
       "en":{
         "url_title":"rosbridge URL",
@@ -124,7 +130,9 @@ const formROS2 = `{
         "controlSafeFrame_title":"Safe frame",
         "controlSafeFrame_info":"Complete JSON object published when the watchdog fires, usually zero velocity or a hold pose. Falls back to the control template when empty",
         "controlServices_title":"Control services",
-        "controlServices_info":"Optional. One service per line as service|type|timeoutMs|args, where the last three fields are optional. Suited to one-shot commands such as emergency stop, mode switching or task triggers: calls are request/response, so the service can explicitly accept or reject them. args is the service request as a JSON object template, and single point writes are merged into it by point type and the whole request is sent once. type can be omitted, and writing std_srvs/srv/Trigger makes it easy to cross-check ros2 service list -t. timeoutMs defaults to 3 seconds when empty. Use a point address of service:/service_name (no arguments, the written value is ignored) or service:/service_name#arg.path (per-field arguments). A response with success=false is reported as rejected, while a call timeout is reported as an unknown link state"
+        "controlServices_info":"Optional. One service per line as service|type|timeoutMs|args, where the last three fields are optional. Suited to one-shot commands such as emergency stop, mode switching or task triggers: calls are request/response, so the service can explicitly accept or reject them. args is the service request as a JSON object template, and single point writes are merged into it by point type and the whole request is sent once. type can be omitted, and writing std_srvs/srv/Trigger makes it easy to cross-check ros2 service list -t. timeoutMs defaults to 3 seconds when empty. Use a point address of service:/service_name (no arguments, the written value is ignored) or service:/service_name#arg.path (per-field arguments). A response with success=false is reported as rejected, while a call timeout is reported as an unknown link state",
+        "actions_title":"Action tasks",
+        "actions_info":"Optional. A JSON array with one ROS 2 Action Server per item, for example [{\"name\":\"/pick_place\",\"type\":\"my_robot/action/PickPlace\",\"goalTemplate\":{\"target\":{\"x\":0}},\"resultTimeoutMs\":60000,\"feedbackThrottleMs\":0,\"singleFlight\":true}]. name is the Action Server name with a leading / and must not include /_action. goalTemplate is the complete goal message without goal_id; point writes to action:/pick_place#field are merged into it. resultTimeoutMs is the limit from goal acceptance to a terminal state, 0 disables it. singleFlight defaults to true. Read-only state points: action:/pick_place#_state (ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT), #_goal_id, #_progress, #_result, #_elapsed_ms and #_error; write action:/pick_place#_cancel to cancel the current goal. A successful write only means the goal was accepted; check _state for completion"
       }
     }
   }

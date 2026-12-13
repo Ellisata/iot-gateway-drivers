@@ -6,6 +6,39 @@ All notable changes to the official iot-gateway drivers are documented here.
 Chinese entries come first under each release, followed by English entries.
 This repository is versioned independently from the gateway and the SDK.
 
+## [Unreleased] - 2026-12-13
+
+### 新增
+
+- **ROS 2 Action 支持**：`ROS2.Bridge` 新增可选 `actions` 配置。rosbridge 没有
+  原生 action op，一个 Action 在线上是 send_goal / get_result / cancel_goal
+  三个服务加 feedback / status 两个 topic；驱动补齐编排：写
+  `action:/名称#字段` 会把点位值合并进 `goalTemplate` 后调用 send_goal，自动
+  生成 16 字节 goal UUID（rosbridge JSON 的 `uint8[16]` 以 base64 传输）；
+  按 UUID 关联 status/feedback 并暴露只读点位 `action:/名称#_state`
+  （ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT）、`#_progress`、
+  `#_result`、`#_goal_id`、`#_elapsed_ms`、`#_error`；写
+  `action:/名称#_cancel` 取消当前 goal；终态后异步调用 get_result 取结果。
+  `singleFlight` 默认开启，同一 action 同时只允许一个未结束 goal；
+  `resultTimeoutMs` 超时会话内把状态置为 TIMEOUT。写入成功只代表 goal 被接受，
+  完成与否必须看 `_state`。
+
+### Added
+
+- **ROS 2 Action support**: `ROS2.Bridge` gains an optional `actions` config.
+  rosbridge has no native action op; an Action is a send_goal / get_result /
+  cancel_goal service trio plus feedback / status topics, and the driver adds
+  the orchestration. Writing `action:/name#field` merges point values into
+  `goalTemplate` and calls send_goal with a freshly generated 16-byte UUID
+  (rosbridge transmits `uint8[16]` as base64 in JSON). Status and feedback are
+  correlated by UUID and exposed as read-only points `action:/name#_state`
+  (ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT), `#_progress`,
+  `#_result`, `#_goal_id`, `#_elapsed_ms` and `#_error`; writing
+  `action:/name#_cancel` cancels the current goal, and get_result is fetched
+  asynchronously after a terminal state. `singleFlight` defaults to on;
+  `resultTimeoutMs` surfaces TIMEOUT inside the session. A successful write
+  only means the goal was accepted — check `_state` for completion.
+
 ## [0.7.0] - 2026-12-11
 
 ### 新增

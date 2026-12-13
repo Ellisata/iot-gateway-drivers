@@ -38,6 +38,9 @@ type session struct {
 	// 直接查表，不在热路径上重复解析 nil/继承语义。
 	topicStale map[string]int
 	ctrl       *controlRuntime
+	// act Action 编排运行时（goal 注册、状态关联、结果获取），仅配置了
+	// actions 时非 nil。
+	act *actionRuntime
 	// services 控制服务名 → 配置。写路径按地址里的服务名查表，未登记的服务
 	// 逐点报 BadAddress，不会把任意 service 名透传给 rosbridge。
 	services map[string]ServiceConfig
@@ -70,6 +73,9 @@ func newSession(cfg *Config, cli *client) *session {
 	}
 	for _, svc := range cfg.Services {
 		s.services[svc.Service] = svc
+	}
+	if len(cfg.Actions) > 0 {
+		s.act = newActionRuntime(s, cfg)
 	}
 	for _, t := range cfg.Topics {
 		s.topicSet[t.Topic] = true
@@ -143,6 +149,9 @@ func (s *session) snapshot(topic string) (any, time.Time, int64, bool) {
 
 func (s *session) close() {
 	s.stopStream()
+	if s.act != nil {
+		s.act.stop()
+	}
 	// 先断链路再停控制：正在 publish 的写会阻塞在 WriteMessage 上并持有
 	// ctrl.mu，只有 cli.close()（关闭连接）能把它唤醒；反过来先等 ctrl.stop()
 	// 会在写卡住时互等，Close/重连一起挂死。
@@ -259,6 +268,13 @@ func (d *Driver) Connect(protocolJSON string) error {
 		sess.ctrl = ctrl
 	}
 
+	if sess.act != nil {
+		if err := sess.subscribeActions(); err != nil {
+			sess.close()
+			return err
+		}
+	}
+
 	d.mu.Lock()
 	if d.gen != gen {
 		d.mu.Unlock()
@@ -270,6 +286,9 @@ func (d *Driver) Connect(protocolJSON string) error {
 
 	if sess.ctrl != nil {
 		sess.ctrl.start()
+	}
+	if sess.act != nil {
+		sess.act.start()
 	}
 	return nil
 }
@@ -332,6 +351,24 @@ func (d *Driver) Read(addrs []driver.DeviceAddress) ([]driver.ReadResult, error)
 			DeviceAddressID: a.ID,
 			DataType:        a.DataType,
 			Kind:            typeKind(a.DataType),
+		}
+
+		if isActionAddress(a.Name) {
+			if s.act == nil {
+				r.Quality = driver.QualityBadAddress
+				out[i] = r
+				continue
+			}
+			addr, err := parseActionAddress(a.Name)
+			if err != nil {
+				r.Quality = driver.QualityBadAddress
+				out[i] = r
+				continue
+			}
+			ar := s.act.read(addr, a.DataType)
+			ar.DeviceAddressID = a.ID
+			out[i] = ar
+			continue
 		}
 
 		addr, err := s.parseAddr(a.Name)

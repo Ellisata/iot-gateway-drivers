@@ -53,7 +53,11 @@
 > - ROS 2：`controlTopic` 把单点写入合并进控制帧模板后整帧发布（可配看门狗与
 >   安全帧），或 `controlServices` 把一次性命令映射为 ROS 2 Service 调用
 >   （`service:/名称[#参数路径]`，请求-应答，可拿到服务明确的成功或拒绝）；两者可
->   单用或同时使用。
+>   单用或同时使用。`actions` 配置 ROS 2 Action：写 `action:/名称#字段` 下发
+>   goal（返回成功只代表 goal 被接受），读 `action:/名称#_state`
+>   （ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT）、`#_progress`、
+>   `#_result`、`#_goal_id`、`#_elapsed_ms`、`#_error` 跟踪执行，写
+>   `action:/名称#_cancel` 取消当前 goal。
 >
 > FANUC CIP 的数值寄存器支持块读（`Get_Attribute_All`）：默认 100 个/请求、
 > 上限 124；设为 1 关闭。首次块读会用单点读交叉校验，设备拒绝或数据错位时

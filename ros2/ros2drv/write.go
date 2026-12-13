@@ -155,10 +155,10 @@ func (d *Driver) Write(reqs []driver.WriteRequest) ([]driver.WriteResult, error)
 	}
 
 	s := d.current()
-	if s == nil || (s.ctrl == nil && len(s.services) == 0) {
+	if s == nil || (s.ctrl == nil && len(s.services) == 0 && s.act == nil) {
 		for i := range results {
 			results[i].Code = driver.WriteCodeUnsupported
-			results[i].Message = "该设备未配置控制 topic 或控制服务"
+			results[i].Message = "该设备未配置控制 topic、控制服务或 action"
 		}
 		return results, nil
 	}
@@ -167,9 +167,14 @@ func (d *Driver) Write(reqs []driver.WriteRequest) ([]driver.WriteResult, error)
 	}
 
 	var topicIdx []int
+	var actionIdx []int
 	groups := make(map[string][]serviceWrite)
 	for i := range reqs {
 		req := &reqs[i]
+		if isActionAddress(req.Name) {
+			actionIdx = append(actionIdx, i)
+			continue
+		}
 		if !isServiceAddress(req.Name) {
 			topicIdx = append(topicIdx, i)
 			continue
@@ -209,6 +214,12 @@ func (d *Driver) Write(reqs []driver.WriteRequest) ([]driver.WriteResult, error)
 			if err := writeService(s, s.services[name], reqs, groups[name], results); err != nil {
 				return nil, err
 			}
+		}
+	}
+
+	if len(actionIdx) > 0 {
+		if err := writeActions(s, reqs, actionIdx, results); err != nil {
+			return nil, err
 		}
 	}
 	return results, nil
