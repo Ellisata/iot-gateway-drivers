@@ -22,6 +22,10 @@ This repository is versioned independently from the gateway and the SDK.
   `singleFlight` 默认开启，同一 action 同时只允许一个未结束 goal；
   `resultTimeoutMs` 超时会话内把状态置为 TIMEOUT。写入成功只代表 goal 被接受，
   完成与否必须看 `_state`。
+- **ROS 2 原生动作能力**：协议声明 `Actions`，驱动实现 `driver.Actioner`。
+  网关任务引擎可以直接 `SendAction`（显式 goal JSON 或模板）、按 `goalId`
+  查询状态/反馈/结果、按 `goalId` 取消；与 `action:/名称#...` 点位共用同一份
+  goal 注册表，两条路径可以混用。
 
 ### Added
 
@@ -38,6 +42,12 @@ This repository is versioned independently from the gateway and the SDK.
   asynchronously after a terminal state. `singleFlight` defaults to on;
   `resultTimeoutMs` surfaces TIMEOUT inside the session. A successful write
   only means the goal was accepted — check `_state` for completion.
+- **Native ROS 2 actions**: the protocol declares `Actions` and the driver
+  implements `driver.Actioner`. Gateway task engines can now call
+  `SendAction` (explicit goal JSON or the configured template),
+  `ActionStatus` by goal id (state/feedback/result), and `CancelAction` by
+  goal id. It shares the same goal registry as the `action:/name#...` points,
+  so both paths can be mixed.
 
 ## [0.7.0] - 2026-12-11
 

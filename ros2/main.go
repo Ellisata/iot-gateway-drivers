@@ -20,6 +20,10 @@
 // 流，首次给全量快照，之后按 topic 推送增量；topic 超过 staleMs 时补发一次
 // BadComms 质量事件。网关在流健康时跳过周期轮询，流断开后回落到 Read。
 //
+// **长任务**（可选）：配置 actions 后实现 driver.Actioner。网关任务引擎可以
+// 直接提交 goal、按 goalId 查询状态/反馈/结果、按 goalId 取消；action:/名称#
+// 点位仍保留，适合人工试跑与把状态采集进时序库，两条路径共用 goal 注册表。
+//
 // 不使用 CGO：官方驱动构建脚本固定 CGO_ENABLED=0，原生 DDS 绑定（rclgo /
 // zenoh-c）会破坏交叉编译。rosbridge 的 WebSocket + JSON 因此是 v1 的传输层。
 //
@@ -132,7 +136,7 @@ const formROS2 = `{
         "controlServices_title":"Control services",
         "controlServices_info":"Optional. One service per line as service|type|timeoutMs|args, where the last three fields are optional. Suited to one-shot commands such as emergency stop, mode switching or task triggers: calls are request/response, so the service can explicitly accept or reject them. args is the service request as a JSON object template, and single point writes are merged into it by point type and the whole request is sent once. type can be omitted, and writing std_srvs/srv/Trigger makes it easy to cross-check ros2 service list -t. timeoutMs defaults to 3 seconds when empty. Use a point address of service:/service_name (no arguments, the written value is ignored) or service:/service_name#arg.path (per-field arguments). A response with success=false is reported as rejected, while a call timeout is reported as an unknown link state",
         "actions_title":"Action tasks",
-        "actions_info":"Optional. A JSON array with one ROS 2 Action Server per item, for example [{\"name\":\"/pick_place\",\"type\":\"my_robot/action/PickPlace\",\"goalTemplate\":{\"target\":{\"x\":0}},\"resultTimeoutMs\":60000,\"feedbackThrottleMs\":0,\"singleFlight\":true}]. name is the Action Server name with a leading / and must not include /_action. goalTemplate is the complete goal message without goal_id; point writes to action:/pick_place#field are merged into it. resultTimeoutMs is the limit from goal acceptance to a terminal state, 0 disables it. singleFlight defaults to true. Read-only state points: action:/pick_place#_state (ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT), #_goal_id, #_progress, #_result, #_elapsed_ms and #_error; write action:/pick_place#_cancel to cancel the current goal. A successful write only means the goal was accepted; check _state for completion"
+        "actions_info":"Optional. A JSON array with one ROS 2 Action Server per item, for example [{\"name\":\"/pick_place\",\"type\":\"my_robot/action/PickPlace\",\"goalTemplate\":{\"target\":{\"x\":0}},\"resultTimeoutMs\":60000,\"feedbackThrottleMs\":0,\"singleFlight\":true}]. name is the Action Server name with a leading / and must not include /_action. goalTemplate is the complete goal message without goal_id. Point writes to action:/pick_place#field are merged into it. resultTimeoutMs is the limit from goal acceptance to a terminal state, 0 disables it. singleFlight defaults to true. Read-only state points: action:/pick_place#_state (ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT), #_goal_id, #_progress, #_result, #_elapsed_ms and #_error. Write action:/pick_place#_cancel to cancel the current goal. A successful write only means the goal was accepted. Check _state for completion"
       }
     }
   }
@@ -156,7 +160,12 @@ func meta() driversdk.Meta {
 				Writable: true,
 				// 订阅收包协程把报文同时扇给 Read 快照与事件流；网关在流健康时
 				// 跳过周期轮询，流断开后自动回落到 Read。
-				Streaming:      true,
+				Streaming: true,
+				// 长任务：配置 actions 后驱动实现 driver.Actioner，网关任务引擎
+				// 可以直接提交 goal、按 goal id 查询状态与取消，不再依赖
+				// action:/名称#_state 点位轮询。点位形态继续保留，供人工试跑
+				// 与把状态采集进时序库。
+				Actions:        true,
 				Description:    "ROS 2 具身智能机器人（rosbridge 订阅采集）",
 				FormJSON:       json.RawMessage(formROS2),
 				Discovery:      ros2drv.Discovery(),

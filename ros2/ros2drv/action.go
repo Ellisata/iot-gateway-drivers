@@ -77,6 +77,12 @@ const (
 	actionSweepInterval = 500 * time.Millisecond
 	// actionSubscribeDepth action 状态/反馈 topic 的订阅队列深度。
 	actionSubscribeDepth = 10
+	// actionGoalRetention 终态 goal 在注册表里的保留时长。
+	//
+	// 每个 action 的**最近一个** goal 永久保留（_state 点位要能读到最后结果）；
+	// 更早的终态 goal 过期后删除，避免长期运行时注册表无界增长。网关的
+	// ActionStatus 只关心正在跟踪的 goal，终态任务结束后不会再查旧 goal。
+	actionGoalRetention = 10 * time.Minute
 )
 
 var (
@@ -252,11 +258,14 @@ func (a *actionRuntime) loop() {
 func (a *actionRuntime) sweep(now time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	for _, g := range a.goals {
-		if g.deadline.IsZero() || isTerminalActionState(g.state) || now.Before(g.deadline) {
-			continue
+	for uuid, g := range a.goals {
+		if !isTerminalActionState(g.state) && !g.deadline.IsZero() && !now.Before(g.deadline) {
+			a.finishLocked(g, actionStateTimeout, now)
 		}
-		a.finishLocked(g, actionStateTimeout, now)
+		if isTerminalActionState(g.state) && !g.terminalAt.IsZero() &&
+			now.Sub(g.terminalAt) > actionGoalRetention && a.last[g.action] != uuid {
+			delete(a.goals, uuid)
+		}
 	}
 }
 
@@ -434,37 +443,7 @@ func (a *actionRuntime) cancelGoal(action string) error {
 	if !ok {
 		return errNoActiveGoal
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), actionCancelTimeout)
-	defer cancel()
-	values, err := a.sess.cli.callService(ctx, cfg.Name+"/_action/cancel_goal", map[string]any{
-		"goal_info": map[string]any{"goal_id": map[string]any{"uuid": uuid}},
-	})
-	if err != nil {
-		if errors.Is(err, errServiceRejected) {
-			return fmt.Errorf("%w: %v", errActionRejected, err)
-		}
-		return err
-	}
-	code := 0
-	if m, ok := values.(map[string]any); ok {
-		if c, ok := numberInt(m["return_code"]); ok {
-			code = c
-		}
-	}
-	switch code {
-	case 0: // ERROR_NONE
-		a.mu.Lock()
-		if g := a.goals[uuid]; g != nil && !isTerminalActionState(g.state) {
-			g.state = actionStateCanceling
-		}
-		a.mu.Unlock()
-		return nil
-	case 3: // ERROR_GOAL_TERMINATED：已经结束，无需取消
-		return nil
-	default:
-		return fmt.Errorf("%w: cancel_goal return_code=%d", errActionRejected, code)
-	}
+	return a.cancelUUID(cfg, uuid)
 }
 
 func (a *actionRuntime) fetchResult(g *actionGoal) {
