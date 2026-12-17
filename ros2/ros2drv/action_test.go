@@ -5,6 +5,7 @@ package ros2
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -163,14 +164,10 @@ func sendGoal(t *testing.T, d *Driver) driver.WriteResult {
 	return rs[0]
 }
 
-// TestActionLifecycle 覆盖 send_goal → status/feedback → get_result 全链路。
+// TestActionLifecycle 覆盖 send_action_goal → status/feedback → action_result
+// 全链路（原生 rosbridge Action API）。
 func TestActionLifecycle(t *testing.T) {
 	fb, url := newFakeBridge(t)
-	fb.setService("/pick_place/_action/send_goal", map[string]any{"accepted": true})
-	fb.setService("/pick_place/_action/get_result", map[string]any{
-		"status": map[string]any{"status": float64(4)},
-		"result": map[string]any{"gripped": true, "code": float64(7)},
-	})
 
 	d := New().(*Driver)
 	if err := d.Connect(actionTestConfig(t, url, 5000)); err != nil {
@@ -182,12 +179,11 @@ func TestActionLifecycle(t *testing.T) {
 		t.Fatalf("send_goal 写结果 = %+v", r)
 	}
 
-	op := fb.waitOp(t, "call_service")
-	if op["service"] != "/pick_place/_action/send_goal" {
-		t.Fatalf("调用的是 %v", op["service"])
+	op := fb.waitOp(t, "send_action_goal")
+	if op["action"] != "/pick_place" || op["action_type"] != "my_robot/action/PickPlace" {
+		t.Fatalf("发送的是 %v", op)
 	}
-	args, _ := op["args"].(map[string]any)
-	goal, _ := args["goal"].(map[string]any)
+	goal, _ := op["args"].(map[string]any)
 	target, _ := goal["target"].(map[string]any)
 	if x, _ := target["x"].(float64); x != 1.5 {
 		t.Errorf("goal.target.x = %v，应合并为 1.5", target["x"])
@@ -195,43 +191,28 @@ func TestActionLifecycle(t *testing.T) {
 	if y, _ := target["y"].(float64); y != 0 {
 		t.Errorf("goal.target.y = %v，模板字段应保留", target["y"])
 	}
-	uuid, _ := args["goal_id"].(map[string]any)["uuid"].(string)
-	if uuid == "" {
-		t.Fatal("goal_id.uuid 为空")
-	}
 
 	waitActionValue(t, d, "action:/pick_place#_state", "string", actionStateAccepted)
 
-	fb.publish("/pick_place/_action/status", map[string]any{
-		"status_list": []any{map[string]any{
-			"goal_info": map[string]any{"goal_id": map[string]any{"uuid": uuid}},
-			"status":    float64(2),
-		}},
-	})
+	deviceUUID := fb.goalUUID("/pick_place")
+	fb.publishStatus("/pick_place", deviceUUID, 2) // EXECUTING
 	waitActionValue(t, d, "action:/pick_place#_state", "string", actionStateExecuting)
 
 	fb.publish("/pick_place/_action/feedback", map[string]any{
-		"goal_id":  map[string]any{"uuid": uuid},
+		"goal_id":  map[string]any{"uuid": deviceUUID},
 		"feedback": map[string]any{"progress": 0.5},
 	})
 	waitActionValue(t, d, "action:/pick_place#_progress.progress", "float64", "0.5")
 
-	fb.publish("/pick_place/_action/status", map[string]any{
-		"status_list": []any{map[string]any{
-			"goal_info": map[string]any{"goal_id": map[string]any{"uuid": uuid}},
-			"status":    float64(4),
-		}},
-	})
+	// 原生 action_result 带终态与结果；status 同步到达。
+	fb.finishAction("/pick_place", 4, map[string]any{"gripped": true, "code": float64(7)})
 	waitActionValue(t, d, "action:/pick_place#_state", "string", actionStateSucceeded)
-
-	// 终态后驱动异步调用 get_result。
 	waitActionValue(t, d, "action:/pick_place#_result.gripped", "bool", "true")
 	waitActionValue(t, d, "action:/pick_place#_result.code", "float64", "7")
 }
 
 func TestActionSingleFlight(t *testing.T) {
 	fb, url := newFakeBridge(t)
-	fb.setService("/pick_place/_action/send_goal", map[string]any{"accepted": true})
 
 	d := New().(*Driver)
 	if err := d.Connect(actionTestConfig(t, url, 0)); err != nil {
@@ -242,7 +223,7 @@ func TestActionSingleFlight(t *testing.T) {
 	if r := sendGoal(t, d); r.Code != driver.WriteCodeOK {
 		t.Fatalf("第一个 goal 应成功: %+v", r)
 	}
-	fb.waitOp(t, "call_service")
+	fb.waitOp(t, "send_action_goal")
 
 	if r := sendGoal(t, d); r.Code != driver.WriteCodeRejected {
 		t.Errorf("singleFlight 下第二个 goal 应被拒绝，实际 %+v", r)
@@ -251,8 +232,8 @@ func TestActionSingleFlight(t *testing.T) {
 
 func TestActionRejectedWhenServerDeclines(t *testing.T) {
 	fb, url := newFakeBridge(t)
-	// accepted=false 表示 Action Server 拒绝该 goal。
-	fb.setService("/pick_place/_action/send_goal", map[string]any{"accepted": false})
+	// 原生 API 下拒绝由 action_result(result=false) 表达。
+	fb.setAutoReject("Action goal was rejected")
 
 	d := New().(*Driver)
 	if err := d.Connect(actionTestConfig(t, url, 0)); err != nil {
@@ -261,7 +242,7 @@ func TestActionRejectedWhenServerDeclines(t *testing.T) {
 	defer d.Close()
 
 	if r := sendGoal(t, d); r.Code != driver.WriteCodeRejected {
-		t.Errorf("accepted=false 应映射为拒绝: %+v", r)
+		t.Errorf("result=false 应映射为拒绝: %+v", r)
 	}
 	// 被拒绝的 goal 不能占住 singleFlight 槽位。
 	if r := sendGoal(t, d); r.Code != driver.WriteCodeRejected {
@@ -271,7 +252,6 @@ func TestActionRejectedWhenServerDeclines(t *testing.T) {
 
 func TestActionTimeout(t *testing.T) {
 	fb, url := newFakeBridge(t)
-	fb.setService("/pick_place/_action/send_goal", map[string]any{"accepted": true})
 
 	d := New().(*Driver)
 	if err := d.Connect(actionTestConfig(t, url, 60)); err != nil {
@@ -282,15 +262,13 @@ func TestActionTimeout(t *testing.T) {
 	if r := sendGoal(t, d); r.Code != driver.WriteCodeOK {
 		t.Fatalf("goal 应被接受: %+v", r)
 	}
-	fb.waitOp(t, "call_service")
+	fb.waitOp(t, "send_action_goal")
 
 	waitActionValue(t, d, "action:/pick_place#_state", "string", actionStateTimeout)
 }
 
 func TestActionCancel(t *testing.T) {
 	fb, url := newFakeBridge(t)
-	fb.setService("/pick_place/_action/send_goal", map[string]any{"accepted": true})
-	fb.setService("/pick_place/_action/cancel_goal", map[string]any{"return_code": float64(0)})
 
 	d := New().(*Driver)
 	if err := d.Connect(actionTestConfig(t, url, 0)); err != nil {
@@ -301,7 +279,7 @@ func TestActionCancel(t *testing.T) {
 	if r := sendGoal(t, d); r.Code != driver.WriteCodeOK {
 		t.Fatalf("goal 应被接受: %+v", r)
 	}
-	fb.waitOp(t, "call_service") // send_goal
+	fb.waitOp(t, "send_action_goal")
 
 	rs, err := d.Write([]driver.WriteRequest{{
 		DeviceAddressID: "c1",
@@ -315,5 +293,131 @@ func TestActionCancel(t *testing.T) {
 	if rs[0].Code != driver.WriteCodeOK {
 		t.Fatalf("cancel 写结果 = %+v", rs[0])
 	}
+	fb.waitOp(t, "cancel_action_goal")
 	waitActionValue(t, d, "action:/pick_place#_state", "string", actionStateCanceling)
+}
+
+// 本地 resultTimeout 触发后不能释放 SingleFlight 槽位：设备可能还在执行，
+// 后续真实状态（含终态）必须能覆盖 TIMEOUT。
+func TestActionTimeoutKeepsActiveForLaterStatus(t *testing.T) {
+	cfg := &Config{Actions: []ActionConfig{{Name: "/pick_place", SingleFlight: true, ResultTimeoutMS: 10}}}
+	rt := newActionRuntime(nil, cfg)
+	now := time.Now()
+	g := &actionGoal{
+		uuid:       "u1",
+		action:     "/pick_place",
+		state:      actionStateAccepted,
+		stateAt:    now,
+		acceptedAt: now,
+		deadline:   now.Add(10 * time.Millisecond),
+	}
+	rt.goals[g.uuid] = g
+	rt.active[g.action] = g.uuid
+	rt.last[g.action] = g.uuid
+
+	rt.sweep(now.Add(time.Second))
+	if g.state != actionStateTimeout {
+		t.Fatalf("状态 = %q，期望 TIMEOUT", g.state)
+	}
+	if rt.active[g.action] != g.uuid {
+		t.Fatal("TIMEOUT 后 active 槽位被错误释放，取消路径会失效")
+	}
+
+	// 非终态 status 应覆盖本地 TIMEOUT。
+	rt.onStatus("/pick_place", map[string]any{"status_list": []any{map[string]any{
+		"goal_info": map[string]any{"goal_id": map[string]any{"uuid": g.uuid}},
+		"status":    float64(2), // EXECUTING
+	}}})
+	if g.state != actionStateExecuting {
+		t.Fatalf("非终态未覆盖 TIMEOUT: %q", g.state)
+	}
+
+	// 终态 status 仍必须生效。resultFetched 置位避免异步等待结果
+	// 访问测试里没有的 cli。
+	g.resultFetched = true
+	rt.onStatus("/pick_place", map[string]any{"status_list": []any{map[string]any{
+		"goal_info": map[string]any{"goal_id": map[string]any{"uuid": g.uuid}},
+		"status":    float64(4), // SUCCEEDED
+	}}})
+	if g.state != actionStateSucceeded {
+		t.Fatalf("终态未生效: %q", g.state)
+	}
+	if rt.active[g.action] != "" {
+		t.Fatal("设备终态后应释放 active 槽位")
+	}
+}
+
+// send_goal 结果未知时保留 goal 与 active 槽位，避免设备已接受却被当成失败。
+func TestActionUncertainSubmissionRetainsGoal(t *testing.T) {
+	cfg := &Config{Actions: []ActionConfig{{Name: "/pick_place", SingleFlight: true}}}
+	rt := newActionRuntime(nil, cfg)
+	g := &actionGoal{uuid: "u1", action: "/pick_place", state: actionStateAccepted, stateAt: time.Now()}
+	rt.goals[g.uuid] = g
+	rt.active[g.action] = g.uuid
+
+	rt.markUncertain(g, errors.New("link down"))
+	if g.state != actionStateUnknown {
+		t.Fatalf("状态 = %q，期望 UNKNOWN", g.state)
+	}
+	if rt.active[g.action] != g.uuid {
+		t.Fatal("结果未知时不应释放 active 槽位")
+	}
+	if g.deadline.IsZero() {
+		t.Fatal("结果未知时应设置观察窗口")
+	}
+
+	rt.sweep(time.Now().Add(actionUncertainTimeout + time.Second))
+	if g.state != actionStateTimeout {
+		t.Fatalf("观察窗口到期后状态 = %q，期望 TIMEOUT", g.state)
+	}
+	if rt.active[g.action] != g.uuid {
+		t.Fatal("观察窗口到期后仍应保留 active，供取消/状态查询使用")
+	}
+}
+
+// status 报文先于失败的 send_goal 应答到达时，提交其实已有确定结果，
+// 不能再用 UNKNOWN 覆盖它。
+func TestActionUncertainDoesNotClobberSeenStatus(t *testing.T) {
+	cfg := &Config{Actions: []ActionConfig{{Name: "/pick_place"}}}
+	rt := newActionRuntime(nil, cfg)
+	g := &actionGoal{
+		uuid: "u1", action: "/pick_place",
+		state: actionStateExecuting, statusSeen: true, stateAt: time.Now(),
+	}
+	rt.goals[g.uuid] = g
+	rt.active[g.action] = g.uuid
+
+	if confirmed := rt.markUncertain(g, errors.New("link down")); !confirmed {
+		t.Fatal("已收到 status 时应按确定结果处理")
+	}
+	if g.state != actionStateExecuting {
+		t.Fatalf("状态被覆盖为 %q", g.state)
+	}
+}
+
+// 终态已到但 get_result 还没完成时，ActionStatus 必须报告 ResultPending，
+// 让任务引擎再等一轮而不是把空结果落库。
+func TestActionStatusReportsResultPending(t *testing.T) {
+	cfg := &Config{Actions: []ActionConfig{{Name: "/pick_place"}}}
+	rt := newActionRuntime(nil, cfg)
+	now := time.Now()
+	g := &actionGoal{
+		uuid: "u1", action: "/pick_place",
+		state: actionStateSucceeded, stateAt: now, terminalAt: now,
+	}
+	rt.goals[g.uuid] = g
+
+	st := rt.status("/pick_place", g.uuid)
+	if st.State != actionStateSucceeded {
+		t.Fatalf("state = %q", st.State)
+	}
+	if !st.ResultPending {
+		t.Fatal("结果未取回时应报告 ResultPending")
+	}
+
+	g.resultSettled = true
+	st = rt.status("/pick_place", g.uuid)
+	if st.ResultPending {
+		t.Fatal("结果取回后不应再报告 ResultPending")
+	}
 }

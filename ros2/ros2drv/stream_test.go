@@ -190,3 +190,73 @@ func TestStreamRequiresConnection(t *testing.T) {
 		t.Fatal("未连接时 Stream 应返回 error")
 	}
 }
+
+// TestStreamActionPoints 回归：事件流必须支持 action:/名称#... 点位。
+//
+// 采集器对实现 driver.Streamer 的驱动走事件流、不再轮询；如果 Stream 只按
+// topic#field 解析地址，Action 点位会被丢进 invalid 并永久报地址无效。
+func TestStreamActionPoints(t *testing.T) {
+	fb, url := newFakeBridge(t)
+	d := New().(*Driver)
+	if err := d.Connect(actionTestConfig(t, url, 0)); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	fb.waitOp(t, "subscribe")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ch, err := d.Stream(ctx, []driver.DeviceAddress{
+		{ID: "st", Name: "action:/pick_place#_state", DataType: "string"},
+		{ID: "tx", Name: "action:/pick_place#target.x", DataType: "float64"},
+	})
+	if err != nil {
+		t.Fatalf("Stream: %v", err)
+	}
+
+	initial := recvEvent(t, ch)
+	byID := make(map[string]driver.ReadResult, len(initial.Results))
+	for _, r := range initial.Results {
+		byID[r.DeviceAddressID] = r
+	}
+	if r, ok := byID["st"]; !ok || r.Quality != driver.QualityGood || r.Value != actionStateUnknown {
+		t.Fatalf("初始状态点 = %+v，期望 Good/UNKNOWN", byID["st"])
+	}
+	if r, ok := byID["tx"]; !ok || r.Quality != driver.QualityBadAddress {
+		t.Fatalf("goal 参数是只写点，读应报地址无效: %+v", byID["tx"])
+	}
+
+	if r := sendGoal(t, d); r.Code != driver.WriteCodeOK {
+		t.Fatalf("goal 应被接受: %+v", r)
+	}
+	fb.waitOp(t, "send_action_goal")
+	waitStreamActionValue(t, ch, "st", actionStateAccepted)
+
+	deviceUUID := fb.goalUUID("/pick_place")
+	fb.publishStatus("/pick_place", deviceUUID, 2) // EXECUTING
+	waitStreamActionValue(t, ch, "st", actionStateExecuting)
+
+	fb.publishStatus("/pick_place", deviceUUID, 4) // SUCCEEDED
+	waitStreamActionValue(t, ch, "st", actionStateSucceeded)
+}
+
+// waitStreamActionValue 在流事件里等待某个点位的状态值变为 want。
+func waitStreamActionValue(t *testing.T, ch <-chan driver.StreamEvent, id, want string) {
+	t.Helper()
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case ev, ok := <-ch:
+			if !ok {
+				t.Fatal("事件流已关闭")
+			}
+			for _, r := range ev.Results {
+				if r.DeviceAddressID == id && r.Quality == driver.QualityGood && r.Value == want {
+					return
+				}
+			}
+		case <-deadline:
+			t.Fatalf("等待流事件 %s == %q 超时", id, want)
+		}
+	}
+}

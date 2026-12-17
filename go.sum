@@ -1,5 +1,7 @@
-github.com/Ellisata/iot-gateway-sdk v0.7.1 h1:LYzxy+38CZ8NzhSnLz90eWEN0usjqMwuCS1IGnWCep0=
-github.com/Ellisata/iot-gateway-sdk v0.7.1/go.mod h1:2iq2mDm5UCI6/UFWgZYOQPxVsJdqCYG1nUnLc95PMh4=
+github.com/Ellisata/iot-gateway-sdk v0.8.0 h1:gH69p6bZ7D1vQaY9xtbU780GZtMkv2soRnmRBVT54WM=
+github.com/Ellisata/iot-gateway-sdk v0.8.0/go.mod h1:2iq2mDm5UCI6/UFWgZYOQPxVsJdqCYG1nUnLc95PMh4=
+github.com/Ellisata/iot-gateway-sdk v0.9.0 h1:8JqgMknzA8TmFlsQIJOaCLVBn5JoXb9tk5lJxEhadJY=
+github.com/Ellisata/iot-gateway-sdk v0.9.0/go.mod h1:2iq2mDm5UCI6/UFWgZYOQPxVsJdqCYG1nUnLc95PMh4=
 github.com/Ellisata/iot-gateway-sdk/testkit v0.2.0 h1:D56DcKAinBP8PVwFAmzk0EgA82xyKtSrg55XSTlWMSE=
 github.com/Ellisata/iot-gateway-sdk/testkit v0.2.0/go.mod h1:HgzLIBoT5ciCjaWfCcaS6o3jMXG71kGpBmYbyMOoEOk=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=

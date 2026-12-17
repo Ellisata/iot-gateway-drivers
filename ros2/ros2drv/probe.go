@@ -341,14 +341,17 @@ func stringsOf(v any) []string {
 	}
 }
 
-// topicLines 把 topic/type 组装成订阅配置的逐行写法。
+// topicInfos 把 rosapi/topics 的平行数组组装成去重后的条目列表。
 //
-//   - topic 名不以 / 开头或含空白的，直接跳过（写进去也解析不了）；
-//   - 类型缺失只写 topic 名；
+//   - topic 名不以 / 开头或含空白的，直接跳过（写进配置也解析不了）；
+//   - 类型缺失（types 较短或该项为空）时 Type 留空；
 //   - 重复的 topic 只保留第一条。
-func topicLines(topics, types []string) []string {
+//
+// 设备扫描的 ProtocolJSON 预填（topicLines）与设备表单的「从设备读取 topic 列表」
+// （ListTopics）共用这一份过滤与归一规则，保证两条路径不会漂移。
+func topicInfos(topics, types []string) []driver.TopicInfo {
 	seen := make(map[string]bool, len(topics))
-	lines := make([]string, 0, len(topics))
+	out := make([]driver.TopicInfo, 0, len(topics))
 	for i, topic := range topics {
 		topic = strings.TrimSpace(topic)
 		if topic == "" || !strings.HasPrefix(topic, "/") || strings.ContainsAny(topic, " \t\r\n#|") {
@@ -358,10 +361,24 @@ func topicLines(topics, types []string) []string {
 			continue
 		}
 		seen[topic] = true
+		info := driver.TopicInfo{Name: topic}
 		if i < len(types) && strings.TrimSpace(types[i]) != "" {
-			lines = append(lines, topic+"|"+normalizeMessageType(types[i]))
+			info.Type = normalizeMessageType(types[i])
+		}
+		out = append(out, info)
+	}
+	return out
+}
+
+// topicLines 把 topic/type 组装成订阅配置的逐行写法。
+func topicLines(topics, types []string) []string {
+	infos := topicInfos(topics, types)
+	lines := make([]string, 0, len(infos))
+	for _, info := range infos {
+		if info.Type != "" {
+			lines = append(lines, info.Name+"|"+info.Type)
 		} else {
-			lines = append(lines, topic)
+			lines = append(lines, info.Name)
 		}
 	}
 	return lines

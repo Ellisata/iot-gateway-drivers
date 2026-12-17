@@ -4,7 +4,6 @@
 package ros2
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +29,9 @@ var _ driver.Actioner = (*Driver)(nil)
 // 合并）；为空时使用 goalTemplate。原因：goal 消息里数组/嵌套对象的合并
 // 语义没有唯一解，把"模板 + 覆盖"留成隐式行为，远比要求调用方给出完整
 // 消息更容易产生"看起来对、实际少字段"的作业。
+//
+// 链路级失败时仍然返回已生成的 GoalID（见 driver.ActionHandle.GoalID），
+// 驱动会把该 goal 保留为 UNKNOWN 供后续查询/取消。
 func (d *Driver) SendAction(req driver.ActionRequest) (driver.ActionHandle, error) {
 	handle := driver.ActionHandle{Name: strings.TrimSpace(req.Name)}
 
@@ -65,6 +67,11 @@ func (d *Driver) SendAction(req driver.ActionRequest) (driver.ActionHandle, erro
 			handle.Message = err.Error()
 			return handle, nil
 		}
+		// 链路失败：goal 可能已经到达设备。把驱动生成的 goal 标识交还给
+		// 调用方，让它还能 ActionStatus/CancelAction，而不是永远丢失。
+		handle.GoalID = uuid
+		handle.Message = err.Error()
+		handle.UpdatedAtMS = time.Now().UnixMilli()
 		return handle, err
 	}
 	handle.GoalID = uuid
@@ -149,12 +156,13 @@ func (a *actionRuntime) status(name, goalID string) driver.ActionStatus {
 	out.Name = g.action
 	out.State = g.state
 	out.Message = g.errMsg
-	ts := g.acceptedAt
-	if !g.terminalAt.IsZero() {
-		ts = g.terminalAt
-	}
-	if !ts.IsZero() {
-		out.UpdatedAtMS = ts.UnixMilli()
+	// 终态已到但 get_result 还没回来：告诉任务引擎再等一轮，别把这次
+	// 的空 ResultJSON 当成最终结果。
+	out.ResultPending = isDeviceTerminalActionState(g.state) && !g.resultSettled
+	if !g.stateAt.IsZero() {
+		out.UpdatedAtMS = g.stateAt.UnixMilli()
+	} else if !g.acceptedAt.IsZero() {
+		out.UpdatedAtMS = g.acceptedAt.UnixMilli()
 	}
 	feedback := g.feedback
 	result := g.result
@@ -173,66 +181,26 @@ func (a *actionRuntime) status(name, goalID string) driver.ActionStatus {
 	return out
 }
 
-// cancelGoalByID 取消指定 goal；name 用于校验与日志，goalID 为空时回退到
-// 该 action 当前 active goal（兼容只写 action:/name#_cancel 的旧路径）。
+// cancelGoalByID 取消指定 goal。Actioner 契约要求 goalID 定位唯一 goal：
+// goalID 为空、goal 已结束或不存在时都幂等返回 nil。
+//
+// rosbridge 原生 cancel_action_goal 只能按该连接上的 send_action_goal id
+// 取消，因此本地注册表丢失（插件重启/保留期过期）时无法再定位设备侧 goal，
+// 只能按幂等成功处理。点位路径 action:/name#_cancel 不走这里，它按 action
+// 名取消 active goal（见 cancelGoal）。
 func (a *actionRuntime) cancelGoalByID(name, goalID string) error {
 	if goalID == "" {
-		if name != "" {
-			return a.cancelGoal(name)
-		}
 		return nil
 	}
 
 	a.mu.Lock()
 	g := a.goals[goalID]
-	if g == nil {
-		a.mu.Unlock()
-		return nil // 已过期或插件重启丢失：幂等成功
-	}
-	if isTerminalActionState(g.state) {
-		a.mu.Unlock()
-		return nil
-	}
-	action := g.action
 	a.mu.Unlock()
-
-	cfg, ok := a.actions[action]
-	if !ok {
+	if g == nil {
 		return nil
 	}
-	return a.cancelUUID(cfg, goalID)
-}
-
-// cancelUUID 对指定 uuid 调用 cancel_goal。错误语义与 cancelGoal 一致。
-func (a *actionRuntime) cancelUUID(cfg ActionConfig, uuid string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), actionCancelTimeout)
-	defer cancel()
-	values, err := a.sess.cli.callService(ctx, cfg.Name+"/_action/cancel_goal", map[string]any{
-		"goal_info": map[string]any{"goal_id": map[string]any{"uuid": uuid}},
-	})
-	if err != nil {
-		if errors.Is(err, errServiceRejected) {
-			return fmt.Errorf("%w: %v", errActionRejected, err)
-		}
-		return err
-	}
-	code := 0
-	if m, ok := values.(map[string]any); ok {
-		if c, ok := numberInt(m["return_code"]); ok {
-			code = c
-		}
-	}
-	switch code {
-	case 0: // ERROR_NONE
-		a.mu.Lock()
-		if g := a.goals[uuid]; g != nil && !isTerminalActionState(g.state) {
-			g.state = actionStateCanceling
-		}
-		a.mu.Unlock()
+	if _, ok := a.actions[g.action]; !ok {
 		return nil
-	case 3: // ERROR_GOAL_TERMINATED：已经结束，无需取消
-		return nil
-	default:
-		return fmt.Errorf("%w: cancel_goal return_code=%d", errActionRejected, code)
 	}
+	return a.requestCancel(g)
 }

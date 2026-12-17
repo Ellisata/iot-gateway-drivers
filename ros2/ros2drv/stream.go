@@ -19,12 +19,35 @@ import (
 // 消费能力；同时作为采样分辨率上限 —— 若需要保留更高速率，改小这里即可。
 const streamFlushInterval = 20 * time.Millisecond
 
+// streamActionPollInterval Action 点位的巡检节奏。
+//
+// Action 点位（action:/名称#...）不属于 topic 快照，值来自 actionRuntime 的
+// goal 状态机；状态变化由 rosbridge 的 status/feedback 报文异步驱动，没有
+// 像 topic 报文那样的 notify 入口。这里按固定节奏读一次并与上次投递结果
+// 比较，只把变化项并入 pending：_state 等状态点的终态变化最迟一个节拍后
+// 到达网关，值不变时不产生事件。
+const streamActionPollInterval = 100 * time.Millisecond
+
+// actionStreamTopicKey 是 Action 点位在 pending 表里的伪 topic 键。
+// 它不出现在 byTopic / staleByTopic 里，只借 pending 的合并投递通道。
+const actionStreamTopicKey = "\x00action"
+
 // streamPoint 一个参与事件推送的点位。invalid 的点位（地址错误/未订阅）
 // 只出现在初始快照里，之后不会再变化。
 type streamPoint struct {
 	id       string
 	dataType string
 	addr     Address
+}
+
+// actionStreamPoint 一个参与事件推送的 Action 点位。
+//
+// 与 streamPoint 分开：Action 点位走 actionRuntime.read，不查 topic 快照，
+// 也不参与 topic 的新鲜度巡检。
+type actionStreamPoint struct {
+	id       string
+	dataType string
+	addr     actionAddress
 }
 
 // streamState 一条 ROS 2 事件流。
@@ -45,6 +68,10 @@ type streamState struct {
 
 	byTopic map[string][]streamPoint
 	invalid []streamPoint
+	// actionPoints Action 点位；actionLast 是上一次已投递的结果，用于只投
+	// 递变化项。
+	actionPoints []actionStreamPoint
+	actionLast   map[string]driver.ReadResult
 
 	mu      sync.Mutex
 	closed  bool
@@ -79,11 +106,33 @@ func (d *Driver) Stream(ctx context.Context, addrs []driver.DeviceAddress) (<-ch
 		out:          make(chan driver.StreamEvent, 256),
 		staleByTopic: make(map[string]int, len(s.cfg.Topics)),
 		byTopic:      make(map[string][]streamPoint),
+		actionLast:   make(map[string]driver.ReadResult),
 		fresh:        make(map[string]bool),
 		dirty:        make(map[string]bool),
 		pending:      make(map[string][]driver.ReadResult),
 	}
 	for _, a := range addrs {
+		// Action 点位与 topic 点位是两套地址解析：action:/名称#字段 由
+		// actionRuntime 解析，不能走 topic#field 的 ParseAddress。按轮询
+		// 路径（driver.Read）的同一判据分流，否则流会把合法 Action 点位
+		// 当成非法地址、永久报 QualityBadAddress。
+		if isActionAddress(a.Name) {
+			if s.act == nil {
+				st.invalid = append(st.invalid, streamPoint{id: a.ID, dataType: a.DataType})
+				continue
+			}
+			actionAddr, err := parseActionAddress(a.Name)
+			if err != nil {
+				st.invalid = append(st.invalid, streamPoint{id: a.ID, dataType: a.DataType})
+				continue
+			}
+			st.actionPoints = append(st.actionPoints, actionStreamPoint{
+				id:       a.ID,
+				dataType: a.DataType,
+				addr:     actionAddr,
+			})
+			continue
+		}
 		addr, err := ParseAddress(a.Name)
 		if err != nil || !s.topicSet[addr.Topic] {
 			st.invalid = append(st.invalid, streamPoint{id: a.ID, dataType: a.DataType})
@@ -180,6 +229,14 @@ func (st *streamState) run() {
 	flushTicker := time.NewTicker(streamFlushInterval)
 	defer flushTicker.Stop()
 
+	// Action 点位巡检：只有存在 Action 点位时才建 ticker。
+	var actionC <-chan time.Time
+	if len(st.actionPoints) > 0 {
+		actionTicker := time.NewTicker(streamActionPollInterval)
+		defer actionTicker.Stop()
+		actionC = actionTicker.C
+	}
+
 	for {
 		select {
 		case <-st.ctx.Done():
@@ -188,6 +245,8 @@ func (st *streamState) run() {
 			return
 		case <-tickC:
 			st.checkStale()
+		case <-actionC:
+			st.pollActionPoints()
 		case <-flushTicker.C:
 			st.flush()
 		}
@@ -207,7 +266,7 @@ func (st *streamState) emitInitial() {
 		return
 	}
 	now := time.Now()
-	results := make([]driver.ReadResult, 0, len(st.invalid)+len(st.byTopic))
+	results := make([]driver.ReadResult, 0, len(st.invalid)+len(st.byTopic)+len(st.actionPoints))
 
 	for _, p := range st.invalid {
 		results = append(results, driver.ReadResult{
@@ -231,11 +290,66 @@ func (st *streamState) emitInitial() {
 			results = append(results, renderPoint(p, msg, at, now, srcMS, window))
 		}
 	}
+
+	// Action 点位首帧取 actionRuntime 当前状态（尚无 goal 时 _state 为
+	// UNKNOWN），并记入 actionLast，后续巡检只推变化项。
+	for _, p := range st.actionPoints {
+		r := st.sess.act.read(p.addr, p.dataType)
+		r.DeviceAddressID = p.id
+		st.actionLast[p.id] = r
+		results = append(results, r)
+	}
 	if len(results) == 0 {
 		return
 	}
 	// 首帧按契约用普通发送：此刻 channel 必然为空（容量 256、刚建立），不会阻塞。
 	st.out <- driver.StreamEvent{Results: results}
+}
+
+// pollActionPoints 巡检 Action 点位，把与上次投递不同的结果并入 pending。
+//
+// 读取 actionRuntime 不持 st.mu：两者的锁序保持单一方向（actionRuntime 的
+// 回调/状态更新从不碰 streamState），避免与收包协程互相等待。比较与写入
+// pending 在 st.mu 下完成，保证并发 close 后不会再发事件。
+func (st *streamState) pollActionPoints() {
+	if len(st.actionPoints) == 0 {
+		return
+	}
+
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return
+	}
+	last := make(map[string]driver.ReadResult, len(st.actionLast))
+	for id, r := range st.actionLast {
+		last[id] = r
+	}
+	st.mu.Unlock()
+
+	changed := make([]driver.ReadResult, 0, len(st.actionPoints))
+	for _, p := range st.actionPoints {
+		r := st.sess.act.read(p.addr, p.dataType)
+		r.DeviceAddressID = p.id
+		if prev, ok := last[p.id]; !ok || prev.Value != r.Value ||
+			prev.Quality != r.Quality || prev.Kind != r.Kind {
+			changed = append(changed, r)
+		}
+	}
+	if len(changed) == 0 {
+		return
+	}
+
+	st.mu.Lock()
+	if st.closed {
+		st.mu.Unlock()
+		return
+	}
+	for _, r := range changed {
+		st.actionLast[r.DeviceAddressID] = r
+	}
+	st.pending[actionStreamTopicKey] = changed
+	st.mu.Unlock()
 }
 
 // notify 收包协程的增量入口。

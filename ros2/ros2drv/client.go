@@ -26,6 +26,11 @@ var errServiceRejected = errors.New("ros2: 服务调用被拒绝")
 
 type publishHandler func(msg any)
 
+// actionOpHandler 处理与某个 send_action_goal 的 id 绑定的报文：
+// op 为 "action_result"（终态/失败）或 "error"（rosbridge 报错，如未知 op）。
+// rosbridge 的原生 Action API 没有"已接受"回包，接受与否由 status topic 决定。
+type actionOpHandler func(env map[string]any)
+
 type serviceResponse struct {
 	Values any
 	Err    string
@@ -47,6 +52,8 @@ type client struct {
 	subs       map[string]publishHandler
 	advertised map[string]string
 	calls      map[string]chan serviceResponse
+	// actionOps send_action_goal 的 id → 报文处理器（action_result / error）。
+	actionOps map[string]actionOpHandler
 
 	// limits topic -> 单条报文字节上限（0/缺失表示不限）；minLimit 是所有上限
 	// 里最小的正值，用作"无需按 topic 分流的快速通道"阈值：帧长 <= minLimit
@@ -83,6 +90,7 @@ func dialClient(rawURL string, timeout time.Duration) (*client, error) {
 		subs:       make(map[string]publishHandler),
 		advertised: make(map[string]string),
 		calls:      make(map[string]chan serviceResponse),
+		actionOps:  make(map[string]actionOpHandler),
 		limits:     make(map[string]int),
 		done:       make(chan struct{}),
 		limiter:    newRateLimiter(),
@@ -175,6 +183,16 @@ func (c *client) dispatch(env map[string]any) {
 		case ch <- resp:
 		default:
 		}
+	case "action_result", "action_feedback":
+		// rosbridge 原生 Action API 的回包。id 就是 send_action_goal 时带的 id
+		// （驱动用 goal UUID 作 cid），据此把结果送回对应的 goal。
+		id, _ := env["id"].(string)
+		c.mu.RLock()
+		h := c.actionOps[id]
+		c.mu.RUnlock()
+		if h != nil {
+			h(env)
+		}
 	case "status":
 		level, _ := env["level"].(string)
 		if level != "error" {
@@ -185,12 +203,19 @@ func (c *client) dispatch(env map[string]any) {
 		if id != "" {
 			c.mu.RLock()
 			ch := c.calls[id]
+			ah := c.actionOps[id]
 			c.mu.RUnlock()
 			if ch != nil {
 				select {
 				case ch <- serviceResponse{Err: msg}:
 				default:
 				}
+				return
+			}
+			if ah != nil {
+				// 典型场景：旧版 rosbridge 不认识 send_action_goal，回
+				// "Unknown operation"。驱动据此把 goal 判为未提交。
+				ah(map[string]any{"op": "error", "msg": msg})
 				return
 			}
 		}
@@ -320,6 +345,48 @@ func (c *client) callService(ctx context.Context, service string, args any) (any
 	}
 }
 
+// registerActionOp 把 send_action_goal 的 id 关联到处理器。
+//
+// 必须在发送之前登记：rosbridge 的回包（含立即拒绝）可能先于 send() 返回。
+func (c *client) registerActionOp(id string, h actionOpHandler) {
+	c.mu.Lock()
+	c.actionOps[id] = h
+	c.mu.Unlock()
+}
+
+func (c *client) unregisterActionOp(id string) {
+	c.mu.Lock()
+	delete(c.actionOps, id)
+	c.mu.Unlock()
+}
+
+// sendActionGoal 用 rosbridge 原生 Action API 提交一个 goal。
+//
+// 与 call_service 调 /_action/send_goal 不同：不需要（也无法）自己决定 goal
+// UUID —— rosbridge 内部的 ActionClient 会生成它；接受/拒绝与进度通过
+// <action>/_action/status 与 action_result 回包观察。
+func (c *client) sendActionGoal(id, action, actionType string, goal any) error {
+	return c.send(map[string]any{
+		"op":          "send_action_goal",
+		"id":          id,
+		"action":      action,
+		"action_type": actionType,
+		"args":        goal,
+	})
+}
+
+// cancelActionGoal 取消该连接上由 id 对应的 send_action_goal 发起的 goal。
+//
+// rosbridge 的原生取消是同一连接、同一 cid 的关联操作，没有回包与返回码；
+// 取消是否生效以 status topic 的 CANCELING/CANCELED 为准。
+func (c *client) cancelActionGoal(id, action string) error {
+	return c.send(map[string]any{
+		"op":     "cancel_action_goal",
+		"id":     id,
+		"action": action,
+	})
+}
+
 func (c *client) send(v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -368,6 +435,8 @@ func (c *client) fail(err error) {
 		c.lastErr.Store(err.Error())
 		pending := c.calls
 		c.calls = make(map[string]chan serviceResponse)
+		// action 处理器不在这里回调：等待方都同时 select c.done，断开即退出。
+		c.actionOps = make(map[string]actionOpHandler)
 		c.mu.Unlock()
 
 		for _, ch := range pending {

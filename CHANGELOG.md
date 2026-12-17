@@ -10,6 +10,13 @@ This repository is versioned independently from the gateway and the SDK.
 
 ### 新增
 
+- **ROS 2 从设备读取 topic 列表（表单辅助）**：`ROS2.Bridge` 声明可选能力
+  `TopicList` 并实现 `listTopics`。设备配置表单的「从设备读取 topic 列表」按钮
+  会按表单当前 `url` 连接 rosbridge、调用 `/rosapi/topics`，返回设备上当前存在的
+  全部 topic（名+类型，`sensor_msgs/JointState` 归一为 `sensor_msgs/msg/JointState`），
+  供前端覆盖表单的订阅列表。只读取 `url` 字段，不要求 `topics` 已填写/合法；
+  建连、rosapi 调用失败与超时都明确报错（不像网段扫描那样静默成"没扫到"）。
+  需要 SDK v0.9.0。
 - **ROS 2 Action 支持**：`ROS2.Bridge` 新增可选 `actions` 配置。rosbridge 没有
   原生 action op，一个 Action 在线上是 send_goal / get_result / cancel_goal
   三个服务加 feedback / status 两个 topic；驱动补齐编排：写
@@ -27,8 +34,35 @@ This repository is versioned independently from the gateway and the SDK.
   查询状态/反馈/结果、按 `goalId` 取消；与 `action:/名称#...` 点位共用同一份
   goal 注册表，两条路径可以混用。
 
+### 变更
+
+- **ROS 2 订阅 topic 改为“常用 topic 快选 + 订阅列表文本框”两部分**：
+  `ROS2.Bridge` 协议配置新增 `topicsPreset` 多选下拉，选项标签只展示中文用途
+  说明（关节状态、里程计、IMU、电池、激光雷达、TF、地图等 14 个常用 topic），
+  选中后自动把带推荐消息类型与 QoS 的订阅行写入下方 `topics` 文本框，取消选择
+  则移除对应行；手工改过的行（如自定义 QoS、节流）不会被覆盖，自定义 topic 也
+  直接在文本框编辑。`topics` 仍是唯一提交给驱动的配置字段，旧配置完全兼容。
+- **ROS 2 控制配置增加下拉快选**：`ROS2.Bridge` 协议配置的
+  `controlTopic`（常用控制 topic）与 `controlType`（常用控制消息类型）改为
+  可输入自定义值的下拉；新增 `controlScenarioPreset`（常用控制场景，一次写入
+  controlTopic/controlType/controlQoS/controlTemplate/controlSafeFrame）、
+  `controlTemplatePreset`（常用控制帧模板）、`controlSafeFramePreset`（零值
+  安全帧）、`controlServicesPreset`（常用控制服务）、`actionsPreset`（常用
+  Action 快选，按 name 增删 `actions` JSON 数组条目），以及
+  `staleMsPreset` / `controlWatchdogMsPreset`（数值字段常用值快选）。四个
+  目标文本框与两个数值输入框仍是唯一提交给驱动的配置字段，旧配置完全兼容。
+
 ### Added
 
+- **ROS 2 read topic list from device (form assist)**: `ROS2.Bridge` declares the
+  optional `TopicList` capability and implements `listTopics`. The device-config
+  form button connects to rosbridge using the form's `url`, calls
+  `/rosapi/topics`, and returns every topic currently in the graph (name+type,
+  with `sensor_msgs/JointState` normalized to `sensor_msgs/msg/JointState`) so
+  the frontend can overwrite the subscription list. Only `url` is read;
+  `topics` does not need to be filled in or valid. Dial failures, rosapi errors
+  and timeouts are reported explicitly (unlike network scan probes, which treat
+  no-reply as "no device"). Requires SDK v0.9.0.
 - **ROS 2 Action support**: `ROS2.Bridge` gains an optional `actions` config.
   rosbridge has no native action op; an Action is a send_goal / get_result /
   cancel_goal service trio plus feedback / status topics, and the driver adds
@@ -48,6 +82,30 @@ This repository is versioned independently from the gateway and the SDK.
   `ActionStatus` by goal id (state/feedback/result), and `CancelAction` by
   goal id. It shares the same goal registry as the `action:/name#...` points,
   so both paths can be mixed.
+
+### Changed
+
+- **ROS 2 subscribed topics are now edited as “common-topic picker + topic
+  list text box”**: the `ROS2.Bridge` protocol config gains a `topicsPreset`
+  multi-select whose labels only describe the topic's purpose (14 common
+  topics such as joint state, odometry, IMU, battery, laser scan, TF and map).
+  Selecting an option appends the topic line with the recommended message type
+  and QoS to the `topics` text box below; deselecting removes the matching
+  line. Lines edited by hand (custom QoS, throttling) are kept as-is, and
+  custom topics are typed directly in the text box. `topics` remains the only
+  config field sent to the driver, so existing configs are fully compatible.
+- **ROS 2 control config gains dropdown pickers**: `controlTopic` (common
+  control topics) and `controlType` (common control message types) are now
+  selects that still accept custom values; new picker fields
+  `controlScenarioPreset` (common control scenarios writing controlTopic /
+  controlType / controlQoS / controlTemplate / controlSafeFrame together),
+  `controlTemplatePreset` (common control frame templates),
+  `controlSafeFramePreset` (zero-value safe frames),
+  `controlServicesPreset` (common control services), `actionsPreset` (common
+  actions adding/removing `actions` JSON array items by name) and
+  `staleMsPreset` / `controlWatchdogMsPreset` (common numeric values) are
+  added. The four text boxes and two numeric inputs remain the only config
+  fields sent to the driver, so existing configs are fully compatible.
 
 ## [0.7.0] - 2026-12-11
 

@@ -5,6 +5,7 @@ package ros2
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,6 +18,9 @@ import (
 
 // fakeBridge 是测试用的最小 rosbridge：记录客户端发来的 op，支持向客户端
 // 主动 publish，并按服务名对 call_service 自动应答。
+//
+// 对原生 Action API：send_action_goal 默认自动回一条 ACCEPTED 的 status
+// （真实 rosbridge 没有"接受"应答），测试用 finishAction 结束 goal。
 type fakeBridge struct {
 	t *testing.T
 
@@ -31,6 +35,15 @@ type fakeBridge struct {
 	silent map[string]bool
 	// samples topic → 消息。订阅到这些 topic 时自动回推一条 publish（点扫测试用）。
 	samples map[string]any
+
+	// autoReply send_action_goal 的自动应答：""（默认）= ACCEPTED 状态，
+	// "silent" = 什么都不回，"reject:<msg>" = action_result(result=false)。
+	autoReply string
+	goalSeq   int
+	// lastGoals action → 设备侧 goal UUID（模拟 rosbridge 内部生成的 goal_id）。
+	lastGoals map[string]string
+	// lastSends action → 最近一次 send_action_goal op。
+	lastSends map[string]map[string]any
 }
 
 func newFakeBridge(t *testing.T) (*fakeBridge, string) {
@@ -44,8 +57,10 @@ func newFakeBridge(t *testing.T) (*fakeBridge, string) {
 				"types":  []any{"sensor_msgs/msg/JointState"},
 			},
 		},
-		samples: make(map[string]any),
-		silent:  make(map[string]bool),
+		samples:   make(map[string]any),
+		silent:    make(map[string]bool),
+		lastGoals: make(map[string]string),
+		lastSends: make(map[string]map[string]any),
 	}
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +120,16 @@ func (fb *fakeBridge) serve(conn *websocket.Conn) {
 				// 用 goroutine 是为了不阻塞该连接的读循环。
 				go fb.write(conn, map[string]any{"op": "publish", "topic": topic, "msg": msg})
 			}
+		case "send_action_goal":
+			action, _ := m["action"].(string)
+			fb.mu.Lock()
+			fb.goalSeq++
+			deviceUUID := fmt.Sprintf("dev-goal-%d", fb.goalSeq)
+			fb.lastGoals[action] = deviceUUID
+			fb.lastSends[action] = m
+			reply := fb.autoReply
+			fb.mu.Unlock()
+			go fb.autoReplyTo(action, m["id"], deviceUUID, reply)
 		}
 	}
 }
@@ -180,6 +205,84 @@ func (fb *fakeBridge) publishRaw(raw string) {
 		fb.writeMu.Lock()
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(raw))
 		fb.writeMu.Unlock()
+	}
+}
+
+// autoReplyTo 模拟 rosbridge 对 send_action_goal 的原生行为。
+//
+// 真实协议没有"已接受"回包：接受只能从 status topic 观察到。拒绝与"服务
+// 不存在"用 action_result(result=false) 表达。
+func (fb *fakeBridge) autoReplyTo(action string, id any, deviceUUID, mode string) {
+	switch {
+	case mode == "silent":
+	case len(mode) > len("reject:") && mode[:len("reject:")] == "reject:":
+		fb.writeAll(map[string]any{
+			"op": "action_result", "id": id, "action": action,
+			"result": false, "status": float64(0), "values": mode[len("reject:"):],
+		})
+	default:
+		fb.publishStatus(action, deviceUUID, 1) // ACCEPTED
+	}
+}
+
+// setAutoReject 让后续 send_action_goal 回 action_result(result=false)。
+func (fb *fakeBridge) setAutoReject(msg string) {
+	fb.mu.Lock()
+	fb.autoReply = "reject:" + msg
+	fb.mu.Unlock()
+}
+
+// setAutoSilent 让后续 send_action_goal 不回任何证据（模拟链路超时）。
+func (fb *fakeBridge) setAutoSilent() {
+	fb.mu.Lock()
+	fb.autoReply = "silent"
+	fb.mu.Unlock()
+}
+
+// goalUUID 返回该 action 最近一次提交的设备侧 goal UUID。
+func (fb *fakeBridge) goalUUID(action string) string {
+	fb.mu.Lock()
+	defer fb.mu.Unlock()
+	return fb.lastGoals[action]
+}
+
+// publishStatus 推一条 GoalStatusArray（含 goal_info.stamp，采纳逻辑需要）。
+func (fb *fakeBridge) publishStatus(action, deviceUUID string, code int) {
+	fb.publish(action+"/_action/status", map[string]any{
+		"status_list": []any{map[string]any{
+			"goal_info": map[string]any{
+				"goal_id": map[string]any{"uuid": deviceUUID},
+				"stamp":   map[string]any{"sec": float64(time.Now().Unix()), "nanosec": float64(0)},
+			},
+			"status": float64(code),
+		}},
+	})
+}
+
+// finishAction 模拟 goal 结束：action_result（带结果）+ 终态 status。
+func (fb *fakeBridge) finishAction(action string, status int, result any) {
+	fb.mu.Lock()
+	op := fb.lastSends[action]
+	deviceUUID := fb.lastGoals[action]
+	fb.mu.Unlock()
+	if op == nil {
+		fb.t.Fatalf("finishAction(%s): 没有记录到 send_action_goal", action)
+	}
+	fb.writeAll(map[string]any{
+		"op": "action_result", "id": op["id"], "action": action,
+		"result": true, "status": float64(status), "values": result,
+	})
+	if deviceUUID != "" {
+		fb.publishStatus(action, deviceUUID, status)
+	}
+}
+
+func (fb *fakeBridge) writeAll(v any) {
+	fb.mu.Lock()
+	conns := append([]*websocket.Conn(nil), fb.conns...)
+	fb.mu.Unlock()
+	for _, conn := range conns {
+		fb.write(conn, v)
 	}
 }
 
