@@ -40,17 +40,21 @@ import (
 	"github.com/Ellisata/iot-gateway-sdk/driversdk"
 )
 
-// formROS2 ROS 2 的协议配置表单。
+// formROS2 is the ROS 2 protocol config form.
 //
-// 字段与 ros2drv.ConfigFieldNames() 逐项对应（main_test.go 做集合比对）。
-// 多处编辑拆成“快选辅助字段 + 文本配置字段”两部分，由前端 syncTarget 联动：
-//   - topicsPreset / controlServicesPreset 是多选快选，选项值是完整配置行
-//     （按行追加/移除，取消选择会删掉对应行）；
-//   - controlTemplatePreset / controlSafeFramePreset 是单值快选（syncMode=replace），
-//     选项值是完整 JSON 文本，选中后整体替换目标文本框。
-// 文本框始终是唯一的配置字段（最终提交与手工编辑都以它为准）；快选字段带
-// syncTarget，不属于驱动配置，不参与提交（前端 collectProtocolConfig 会剔除）。
-// controlTopic / controlType 直接是 select（允许输入自定义值），不占用配置外的字段。
+// Fields map 1:1 to ros2drv.ConfigFieldNames() (main_test.go compares the sets).
+// Editing is split into "preset helper fields + text config fields", linked by
+// frontend syncTarget:
+//   - topicsPreset / controlServicesPreset are multi-select presets whose values
+//     are full config lines (append/remove by line; deselecting deletes the line);
+//   - controlTemplatePreset / controlSafeFramePreset are single-value presets
+//     (syncMode=replace) whose values are full JSON text replacing the target box.
+//
+// The text box is always the only config field (final submit and manual edits rely
+// on it); preset fields carry syncTarget, are not driver config, and are excluded
+// from submission (frontend collectProtocolConfig drops them).
+// controlTopic / controlType are plain selects (custom values allowed), so they
+// need no extra fields.
 const formROS2 = `{
   "rule": [
     {"type":"input","field":"url","title":"{{$t.url_title}}","$required":true,"value":"ws://127.0.0.1:9090",

@@ -15,7 +15,8 @@ import (
 	"github.com/Ellisata/iot-gateway-sdk/driver"
 )
 
-// TestTopicListSpec 能力声明必须完整：有标题/说明/英文译文与合法预算。
+// TestTopicListSpec checks the capability spec is complete: title/description,
+// English translations, and a valid budget.
 func TestTopicListSpec(t *testing.T) {
 	spec := TopicList()
 	if strings.TrimSpace(spec.Title) == "" {
@@ -32,24 +33,24 @@ func TestTopicListSpec(t *testing.T) {
 	}
 }
 
-// TestListTopicsReturnsTopicsAndTypes 成功路径：名+类型返回，并复用 topicInfos
-// 的过滤/去重/类型归一规则。
+// TestListTopicsReturnsTopicsAndTypes covers the success path: names+types are
+// returned, reusing topicInfos filtering, dedup, and type normalization.
 func TestListTopicsReturnsTopicsAndTypes(t *testing.T) {
 	fb, wsURL := newFakeBridge(t)
 	fb.setService("/rosapi/topics", map[string]any{
 		"topics": []any{
 			"/joint_states",
 			"/tf",
-			"/joint_states",     // 重复
-			"no_slash",          // 非法
-			"/has space",        // 非法
-			"/pipe|x",           // 非法（配置行分隔符）
+			"/joint_states", // duplicate
+			"no_slash",      // invalid
+			"/has space",    // invalid
+			"/pipe|x",       // invalid (config line separator)
 			"/cmd_vel",
 		},
 		"types": []any{
-			"sensor_msgs/JointState", // 简写应归一成 sensor_msgs/msg/JointState
-			"",                       // 类型缺失
-			"tf2_msgs/msg/TFMessage", // 重复项的类型不应覆盖第一条
+			"sensor_msgs/JointState", // short form normalizes to sensor_msgs/msg/JointState
+			"",                       // missing type
+			"tf2_msgs/msg/TFMessage", // duplicate's type must not overwrite the first
 			"std_msgs/msg/String",
 			"std_msgs/msg/String",
 			"std_msgs/msg/String",
@@ -81,7 +82,7 @@ func TestListTopicsReturnsTopicsAndTypes(t *testing.T) {
 	}
 }
 
-// TestListTopicsIgnoresTopicsField 只读 url，不要求 topics 字段合法/存在。
+// TestListTopicsIgnoresTopicsField only reads url; topics may be absent or invalid.
 func TestListTopicsIgnoresTopicsField(t *testing.T) {
 	fb, wsURL := newFakeBridge(t)
 	_ = fb
@@ -103,7 +104,8 @@ func TestListTopicsIgnoresTopicsField(t *testing.T) {
 	}
 }
 
-// TestListTopicsURLValidation url 缺失/非法/JSON 损坏必须报错，且不发起连接。
+// TestListTopicsURLValidation: missing/invalid url or broken JSON must error
+// without dialing.
 func TestListTopicsURLValidation(t *testing.T) {
 	cases := []struct {
 		name string
@@ -130,7 +132,7 @@ func TestListTopicsURLValidation(t *testing.T) {
 	}
 }
 
-// TestListTopicsEmptyList 空列表是成功，且返回非 nil 切片。
+// TestListTopicsEmptyList: an empty list is success and returns a non-nil slice.
 func TestListTopicsEmptyList(t *testing.T) {
 	fb, wsURL := newFakeBridge(t)
 	fb.setService("/rosapi/topics", map[string]any{
@@ -147,7 +149,7 @@ func TestListTopicsEmptyList(t *testing.T) {
 	}
 }
 
-// TestListTopicsDialFailure 不可达目标必须报错（不是空成功）。
+// TestListTopicsDialFailure: an unreachable target must error, not succeed empty.
 func TestListTopicsDialFailure(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -165,7 +167,8 @@ func TestListTopicsDialFailure(t *testing.T) {
 	}
 }
 
-// TestListTopicsRosapiFailure rosbridge 可达但 rosapi 缺失/拒绝调用时报错。
+// TestListTopicsRosapiFailure: errors when rosbridge is reachable but rosapi is
+// missing or rejects the call.
 func TestListTopicsRosapiFailure(t *testing.T) {
 	fb, wsURL := newFakeBridge(t)
 	fb.failService("/rosapi/topics")
@@ -179,7 +182,7 @@ func TestListTopicsRosapiFailure(t *testing.T) {
 	}
 }
 
-// TestListTopicsTimeout rosapi 静默时必须在预算内返回超时错误。
+// TestListTopicsTimeout: a silent rosapi must return a timeout error within budget.
 func TestListTopicsTimeout(t *testing.T) {
 	fb, wsURL := newFakeBridge(t)
 	fb.setServiceSilent("/rosapi/topics")
@@ -200,7 +203,8 @@ func TestListTopicsTimeout(t *testing.T) {
 	}
 }
 
-// TestListTopicsExpiredDeadline 已经过期的截止时刻立即返回，不发起连接。
+// TestListTopicsExpiredDeadline: an already expired deadline returns immediately
+// without dialing.
 func TestListTopicsExpiredDeadline(t *testing.T) {
 	_, err := ListTopics(`{"url":"ws://127.0.0.1:9090"}`, time.Now().Add(-time.Second))
 	if !errors.Is(err, context.DeadlineExceeded) {
@@ -208,8 +212,8 @@ func TestListTopicsExpiredDeadline(t *testing.T) {
 	}
 }
 
-// TestTopicInfosCompatWithTopicLines 重构后 topicInfos 与 topicLines 的产出一致，
-// 防止扫描预填与表单读取两条路径漂移。
+// TestTopicInfosCompatWithTopicLines: topicInfos and topicLines produce the same
+// output, preventing drift between the scan-prefill and form-read paths.
 func TestTopicInfosCompatWithTopicLines(t *testing.T) {
 	topics := []string{"/a", "/b", "/a", "bad", "/c"}
 	types := []string{"pkg/msg/A", "pkg/B", "x/msg/Y"}
@@ -227,7 +231,7 @@ func TestTopicInfosCompatWithTopicLines(t *testing.T) {
 			t.Errorf("lines[%d] = %q，期望 %q", i, lines[i], want)
 		}
 	}
-	// 结果必须可被 Config 的按行格式接受（topic|type 形态）。
+	// The result must be accepted by Config's line format (topic|type).
 	raw, _ := json.Marshal(map[string]any{"url": "ws://127.0.0.1:9090", "topics": strings.Join(lines, "\n")})
 	if _, err := ParseConfig(string(raw)); err != nil {
 		t.Fatalf("读取结果的逐行写法应能被 ParseConfig 解析: %v", err)
