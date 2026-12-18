@@ -68,7 +68,8 @@ remain AGPL-3.0.
 >   reject); either can be used alone or together. `actions` configures ROS 2
 >   Actions: write `action:/name#field` to send a goal (a successful write only
 >   means the goal was accepted), read `action:/name#_state`
->   (ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT), `#_progress`,
+>   (ACCEPTED/EXECUTING/CANCELING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT/UNKNOWN),
+>   `#_progress`,
 >   `#_result`, `#_goal_id`, `#_elapsed_ms` and `#_error` to track execution,
 >   and write `action:/name#_cancel` to cancel the current goal.
 >

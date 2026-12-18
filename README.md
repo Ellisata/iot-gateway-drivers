@@ -55,7 +55,8 @@
 >   （`service:/名称[#参数路径]`，请求-应答，可拿到服务明确的成功或拒绝）；两者可
 >   单用或同时使用。`actions` 配置 ROS 2 Action：写 `action:/名称#字段` 下发
 >   goal（返回成功只代表 goal 被接受），读 `action:/名称#_state`
->   （ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT）、`#_progress`、
+>   （ACCEPTED/EXECUTING/CANCELING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT/UNKNOWN）、
+>   `#_progress`、
 >   `#_result`、`#_goal_id`、`#_elapsed_ms`、`#_error` 跟踪执行，写
 >   `action:/名称#_cancel` 取消当前 goal。
 >
