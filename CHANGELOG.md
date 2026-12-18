@@ -6,7 +6,7 @@ All notable changes to the official iot-gateway drivers are documented here.
 Chinese entries come first under each release, followed by English entries.
 This repository is versioned independently from the gateway and the SDK.
 
-## [Unreleased] - 2026-12-13
+## [0.8.0] - 2026-12-18
 
 ### 新增
 
@@ -17,22 +17,25 @@ This repository is versioned independently from the gateway and the SDK.
   供前端覆盖表单的订阅列表。只读取 `url` 字段，不要求 `topics` 已填写/合法；
   建连、rosapi 调用失败与超时都明确报错（不像网段扫描那样静默成"没扫到"）。
   需要 SDK v0.9.0。
-- **ROS 2 Action 支持**：`ROS2.Bridge` 新增可选 `actions` 配置。rosbridge 没有
-  原生 action op，一个 Action 在线上是 send_goal / get_result / cancel_goal
-  三个服务加 feedback / status 两个 topic；驱动补齐编排：写
-  `action:/名称#字段` 会把点位值合并进 `goalTemplate` 后调用 send_goal，自动
-  生成 16 字节 goal UUID（rosbridge JSON 的 `uint8[16]` 以 base64 传输）；
-  按 UUID 关联 status/feedback 并暴露只读点位 `action:/名称#_state`
-  （ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT）、`#_progress`、
-  `#_result`、`#_goal_id`、`#_elapsed_ms`、`#_error`；写
-  `action:/名称#_cancel` 取消当前 goal；终态后异步调用 get_result 取结果。
-  `singleFlight` 默认开启，同一 action 同时只允许一个未结束 goal；
-  `resultTimeoutMs` 超时会话内把状态置为 TIMEOUT。写入成功只代表 goal 被接受，
-  完成与否必须看 `_state`。
+- **ROS 2 Action 支持**：`ROS2.Bridge` 新增可选 `actions` 配置。驱动走 rosbridge
+  原生 Action op（`send_action_goal` / `cancel_action_goal` / `action_result`）
+  并订阅 `<名称>/_action/{status,feedback}`：写 `action:/名称#字段` 会把点位值
+  合并进 `goalTemplate` 后提交 goal，`type` 必填（作为 `action_type`）；
+  rosbridge 不返回 goal_id，驱动按 status 条目的 `goal_info.stamp` 与提交顺序
+  把设备侧 goal UUID 关联到本地 goal（`singleFlight` 默认开启，同一 action
+  同时只允许一个未结束 goal）。接受以 status 中出现该 goal 为证，拒绝以同 UUID
+  的 `action_result(result=false)` 为证；暴露只读点位 `action:/名称#_state`
+  （ACCEPTED/EXECUTING/CANCELING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT/UNKNOWN）、
+  `#_progress`、`#_result`、`#_goal_id`、`#_elapsed_ms`、`#_error`；写
+  `action:/名称#_cancel` 发出取消（无回包，以 status 终态为准）。终态后等待
+  原生 `action_result` 补齐结果；`resultTimeoutMs` 超时把状态置为 TIMEOUT。
+  写入成功只代表 goal 被接受，完成与否必须看 `_state`。
 - **ROS 2 原生动作能力**：协议声明 `Actions`，驱动实现 `driver.Actioner`。
-  网关任务引擎可以直接 `SendAction`（显式 goal JSON 或模板）、按 `goalId`
-  查询状态/反馈/结果、按 `goalId` 取消；与 `action:/名称#...` 点位共用同一份
-  goal 注册表，两条路径可以混用。
+  网关任务引擎可以直接 `SendAction`（GoalJSON 非空时作为完整 goal 消息下发，
+  为空时用 `goalTemplate`）、按 `goalId` 查询状态/反馈/结果与取消；链路失败时
+  仍返回驱动生成的 GoalID，goal 保留为 UNKNOWN 供后续查询/取消。
+  `CancelAction` 幂等（goal 不存在或已结束返回成功）。与 `action:/名称#...`
+  点位共用同一份 goal 注册表，两条路径可以混用。
 
 ### 变更
 
@@ -64,24 +67,32 @@ This repository is versioned independently from the gateway and the SDK.
   and timeouts are reported explicitly (unlike network scan probes, which treat
   no-reply as "no device"). Requires SDK v0.9.0.
 - **ROS 2 Action support**: `ROS2.Bridge` gains an optional `actions` config.
-  rosbridge has no native action op; an Action is a send_goal / get_result /
-  cancel_goal service trio plus feedback / status topics, and the driver adds
-  the orchestration. Writing `action:/name#field` merges point values into
-  `goalTemplate` and calls send_goal with a freshly generated 16-byte UUID
-  (rosbridge transmits `uint8[16]` as base64 in JSON). Status and feedback are
-  correlated by UUID and exposed as read-only points `action:/name#_state`
-  (ACCEPTED/EXECUTING/SUCCEEDED/CANCELED/ABORTED/TIMEOUT), `#_progress`,
-  `#_result`, `#_goal_id`, `#_elapsed_ms` and `#_error`; writing
-  `action:/name#_cancel` cancels the current goal, and get_result is fetched
-  asynchronously after a terminal state. `singleFlight` defaults to on;
-  `resultTimeoutMs` surfaces TIMEOUT inside the session. A successful write
-  only means the goal was accepted — check `_state` for completion.
+  The driver uses rosbridge's native action ops (`send_action_goal` /
+  `cancel_action_goal` / `action_result`) and subscribes to
+  `<name>/_action/{status,feedback}`: writing `action:/name#field` merges point
+  values into `goalTemplate` and submits the goal, with `type` required (sent
+  as `action_type`). rosbridge does not return a goal id, so the driver
+  associates the device-side goal UUID with the local goal by submission order
+  and `goal_info.stamp` in status (`singleFlight` defaults to on: one open goal
+  per action). Acceptance is proved by the goal appearing in status; rejection
+  by `action_result(result=false)` for the same UUID. Read-only points
+  `action:/name#_state` (ACCEPTED/EXECUTING/CANCELING/SUCCEEDED/CANCELED/
+  ABORTED/TIMEOUT/UNKNOWN), `#_progress`, `#_result`, `#_goal_id`,
+  `#_elapsed_ms` and `#_error` expose progress; writing `action:/name#_cancel`
+  requests cancellation (fire-and-forget, confirmed by the status topic). After
+  a terminal state the driver waits for the native `action_result` to fill in
+  the result; `resultTimeoutMs` sets the state to TIMEOUT on expiry. A
+  successful write only means the goal was accepted — check `_state` for
+  completion.
 - **Native ROS 2 actions**: the protocol declares `Actions` and the driver
-  implements `driver.Actioner`. Gateway task engines can now call
-  `SendAction` (explicit goal JSON or the configured template),
-  `ActionStatus` by goal id (state/feedback/result), and `CancelAction` by
-  goal id. It shares the same goal registry as the `action:/name#...` points,
-  so both paths can be mixed.
+  implements `driver.Actioner`. Gateway task engines can call `SendAction`
+  (a non-empty GoalJSON is sent as the complete goal message; empty falls back
+  to `goalTemplate`), `ActionStatus` by goal id (state/feedback/result) and
+  `CancelAction` by goal id. On link failure the returned GoalID is still
+  available and the goal is kept as UNKNOWN for later queries/cancels.
+  `CancelAction` is idempotent (unknown or finished goals succeed). It shares
+  the same goal registry as the `action:/name#...` points, so both paths can be
+  mixed.
 
 ### Changed
 
