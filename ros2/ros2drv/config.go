@@ -33,21 +33,22 @@ type Config struct {
 	Services []ServiceConfig
 	// Actions ROS 2 Action 任务配置，空表示该设备不通过 action 下发。
 	//
-	// rosbridge 没有原生的 action op：一个 Action 在线上是 send_goal /
-	// get_result / cancel_goal 三个服务加 feedback / status 两个 topic。
-	// 驱动在这里补齐编排：写 action 点即发出 goal，按 UUID 关联反馈与状态，
-	// 并把生命周期状态、反馈、结果暴露成只读点位。
+	// 提交与取消走 rosbridge 原生 send_action_goal / cancel_action_goal 操作，
+	// 结果随原生 action_result 到达；驱动在这里补齐编排：写 action 点即发出
+	// goal，按 status topic 关联设备侧 goal UUID，并把生命周期状态、反馈、
+	// 结果暴露成只读点位。
 	Actions []ActionConfig
 }
 
 // ActionConfig 一个 ROS 2 Action Server 的下发与跟踪配置。
 type ActionConfig struct {
 	// Name Action Server 名，必须以 / 开头，如 /pick_place。
-	// 驱动据此调用 <name>/_action/{send_goal,get_result,cancel_goal} 并订阅
-	// <name>/_action/{feedback,status}。
+	// 驱动通过 rosbridge 原生 send_action_goal / cancel_action_goal 操作提交/
+	// 取消，并订阅 <name>/_action/{feedback,status} 跟踪状态。
 	Name string
-	// Type Action 类型，如 my_robot/action/PickPlace。可选，仅用于推导
-	// feedback topic 的消息类型；留空时由 rosbridge 自行推断。
+	// Type Action 类型，如 my_robot/action/PickPlace（可省略 /action/ 段，
+	// 解析时补全）。必填：作为 rosbridge 原生 send_action_goal 的 action_type，
+	// 也用于订阅 feedback topic 的消息类型；缺 type 的 goal 提交会被拒绝。
 	Type string
 	// GoalTemplate goal 消息的完整 JSON 对象（不含 goal_id）。写入的
 	// action 点位值会按字段路径合并进这个模板后再整帧下发。
@@ -732,7 +733,8 @@ func normalizeAction(act ActionConfig) (ActionConfig, error) {
 }
 
 // normalizeActionType 把 my_robot/PickPlace 补成 my_robot/action/PickPlace。
-// 已经带 /action/ 的原样保留；空串表示不填，由 rosbridge 推断。
+// 已经带 /action/ 的原样保留；空串原样返回，提交 goal 时由 dispatchGoal 拒绝
+// （缺少 action_type）。
 func normalizeActionType(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {
